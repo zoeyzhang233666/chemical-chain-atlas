@@ -28,13 +28,15 @@ export interface ManualKnowledgeChunk {
   key: string;
   heading: string;
   content: string;
-  event: ManualKnowledgeEvent;
+  events: ManualKnowledgeEvent[];
 }
 
 export interface ManualKnowledgeDocument {
   title: string;
   source?: ManualKnowledgeSource;
+  content?: string;
   chunks: ManualKnowledgeChunk[];
+  eventsWithoutChunk?: ManualKnowledgeEvent[];
 }
 
 type FlatRow = Record<string, unknown>;
@@ -91,15 +93,16 @@ export function parseManualKnowledge(
   if (documents.length === 1) {
     return documents[0];
   }
-  return validateDocument({
+  return {
     title: options.fallbackTitle || "批量结构化导入",
     chunks: documents.flatMap((document, documentIndex) => (
       document.chunks.map((chunk) => ({
         ...chunk,
         key: `${documentIndex + 1}:${chunk.key}`
       }))
-    ))
-  });
+    )),
+    eventsWithoutChunk: documents.flatMap((document) => document.eventsWithoutChunk ?? [])
+  };
 }
 
 export function parseManualKnowledgeDocuments(
@@ -144,28 +147,19 @@ function parseJsonDocuments(text: string, fallbackTitle?: string): ManualKnowled
     throw new Error("JSON 格式无效，请确认没有 Markdown 代码块标记或多余说明");
   }
 
-  if (isRecord(value) && looksLikeKnowledgeExport(value)) {
-    const documents = value.documents
-      .filter(isRecord)
-      .map((document, index) => normalizeExportDocument(document, index, fallbackTitle));
-    if (documents.length === 0) {
-      throw new Error("项目备份 JSON 中没有可导入的 documents");
-    }
-    return documents;
-  }
-
   if (isRecord(value) && Array.isArray(value.documents)) {
-    const documents = value.documents
-      .filter(isRecord)
-      .map((document, index) => normalizeSimpleDocument(document, index, fallbackTitle));
-    if (documents.length === 0) {
-      throw new Error("简化 JSON 中没有可导入的 documents");
-    }
-    return documents;
+    if (value.documents.length === 0) throw new Error("项目 JSON 中没有可导入的文档");
+    return value.documents.map((document, index) =>
+      normalizeManualJsonDocument(document, index, fallbackTitle, value.schemaVersion === 1 && isRecord(value.project))
+    );
   }
 
-  if (isRecord(value) && Array.isArray(value.chunks)) {
-    return [normalizeSimpleDocument(value, 0, fallbackTitle)];
+  if (isRecord(value) && (Array.isArray(value.chunks) || Array.isArray(value.eventsWithoutChunk))) {
+    return [normalizeManualJsonDocument(value, 0, fallbackTitle)];
+  }
+  if (Array.isArray(value) && value.some((item) => isRecord(item) &&
+      (Array.isArray(item.chunks) || Array.isArray(item.eventsWithoutChunk)))) {
+    return value.map((document, index) => normalizeManualJsonDocument(document, index, fallbackTitle));
   }
 
   const rows = Array.isArray(value)
@@ -182,21 +176,19 @@ function parseJsonDocuments(text: string, fallbackTitle?: string): ManualKnowled
 export function normalizeManualJsonDocument(
   value: unknown,
   index: number,
-  fallbackTitle?: string
-): ManualKnowledgeDocument | null {
-  if (!isRecord(value)) return null;
-  const isExport = Array.isArray(value.eventsWithoutChunk) ||
+  fallbackTitle?: string,
+  exportFormat = false
+): ManualKnowledgeDocument {
+  if (!isRecord(value)) throw new Error(`第 ${index + 1} 个文档不是对象`);
+  if (!Array.isArray(value.chunks) && !Array.isArray(value.eventsWithoutChunk)
+    && !(exportFormat && typeof value.content === "string")) {
+    throw new Error(`第 ${index + 1} 个文档缺少 chunks 数组`);
+  }
+  const isExport = exportFormat || Array.isArray(value.eventsWithoutChunk) ||
     (Array.isArray(value.chunks) && value.chunks.some(chunk => isRecord(chunk) && Array.isArray(chunk.events)));
   return isExport
     ? normalizeExportDocument(value, index, fallbackTitle)
     : normalizeSimpleDocument(value, index, fallbackTitle);
-}
-
-function looksLikeKnowledgeExport(value: Record<string, any>): value is Record<string, any> & { documents: any[] } {
-  return value.schemaVersion === 1 &&
-    (value.idPolicy == null || isRecord(value.idPolicy)) &&
-    isRecord(value.project) &&
-    Array.isArray(value.documents);
 }
 
 function normalizeSimpleDocument(
@@ -218,47 +210,46 @@ function normalizeExportDocument(
   documentIndex: number,
   fallbackTitle?: string
 ): ManualKnowledgeDocument {
-  const chunks: ManualKnowledgeChunk[] = [];
-  const exportedChunks = Array.isArray(value.chunks) ? value.chunks.filter(isRecord) : [];
-  for (const [chunkIndex, chunk] of exportedChunks.entries()) {
+  const exportedChunks = Array.isArray(value.chunks) ? value.chunks : [];
+  const chunks = exportedChunks.map((chunk, chunkIndex): ManualKnowledgeChunk => {
+    if (!isRecord(chunk)) throw new Error(`第 ${chunkIndex + 1} 个 chunk 不是对象`);
     const exportedEvents = Array.isArray(chunk.events)
       ? chunk.events.filter(isRecord)
       : isRecord(chunk.event)
         ? [chunk.event]
         : [];
-    for (const [eventIndex, event] of exportedEvents.entries()) {
-      chunks.push(normalizeExportChunkEvent(chunk, event, chunkIndex, eventIndex, exportedEvents.length));
-    }
-  }
-
+    const heading = readString(chunk.heading) || readString(chunk.chunkHeading)
+      || readString(exportedEvents[0]?.title) || `切片 ${chunkIndex + 1}`;
+    const content = readString(chunk.rawContent) || readString(chunk.content) || readString(chunk.chunkContent)
+      || readString(exportedEvents[0]?.content) || readString(exportedEvents[0]?.eventContent);
+    return {
+      key: readString(chunk.id) || readString(chunk.systemChunkId) || readString(chunk.key) || String(chunkIndex + 1),
+      heading,
+      content,
+      events: exportedEvents.map((event) => normalizeExportEvent(event, heading, content))
+    };
+  });
   const eventsWithoutChunk = Array.isArray(value.eventsWithoutChunk)
-    ? value.eventsWithoutChunk.filter(isRecord)
-    : [];
-  for (const [eventIndex, event] of eventsWithoutChunk.entries()) {
-    chunks.push(normalizeExportChunkEvent({
-      id: `event-${readString(event.id) || eventIndex + 1}`,
-      heading: event.title,
-      content: event.content
-    }, event, exportedChunks.length + eventIndex, 0, 1));
-  }
+    ? value.eventsWithoutChunk.filter(isRecord).map((event, eventIndex) =>
+      normalizeExportEvent(event, `事件 ${eventIndex + 1}`, readString(event.summary)))
+    : undefined;
 
   return validateDocument({
-    title: readString(value.title) || fallbackTitle || `导入文档 ${documentIndex + 1}`,
-    source: normalizeSource(value),
-    chunks
-  });
+    title: readString(value.title) || readString(value.documentTitle) || fallbackTitle || `导入文档 ${documentIndex + 1}`,
+    source: normalizeSource(isRecord(value.source) ? value.source : value),
+    content: typeof value.content === "string" && value.content.trim() ? value.content : undefined,
+    chunks,
+    eventsWithoutChunk
+  }, true);
 }
 
-function normalizeExportChunkEvent(
-  chunk: Record<string, any>,
+function normalizeExportEvent(
   event: Record<string, any>,
-  chunkIndex: number,
-  eventIndex: number,
-  eventCount: number
-): ManualKnowledgeChunk {
-  const eventTitle = readString(event.title) || readString(chunk.heading) || `事件 ${chunkIndex + 1}`;
-  const chunkContent = readString(chunk.rawContent) || readString(chunk.content) || readString(event.content);
-  const baseKey = readString(chunk.id) || readString(chunk.systemChunkId) || String(chunkIndex + 1);
+  fallbackTitle: string,
+  chunkContent: string
+): ManualKnowledgeEvent {
+  const eventTitle = readString(event.title) || readString(event.eventTitle) || fallbackTitle;
+  const content = readString(event.content) || readString(event.eventContent) || chunkContent;
   const entities = Array.isArray(event.entities)
     ? event.entities.filter(isRecord).map((entity) => ({
         type: readString(entity.entityType) || readString(entity.type) || "subject",
@@ -268,17 +259,12 @@ function normalizeExportChunkEvent(
       })).filter((entity) => entity.name.length > 0)
     : [];
   return {
-    key: eventCount > 1 ? `${baseKey}:${eventIndex + 1}` : baseKey,
-    heading: readString(chunk.heading) || eventTitle,
-    content: chunkContent,
-    event: {
-      title: eventTitle,
-      summary: readString(event.summary) || readString(event.content) || chunkContent,
-      content: readString(event.content) || chunkContent,
-      category: readString(event.category) || undefined,
-      keywords: normalizeKeywords(event.keywords),
-      entities
-    }
+    title: eventTitle,
+    summary: readString(event.summary) || readString(event.eventSummary) || content,
+    content,
+    category: readString(event.category) || readString(event.eventCategory) || undefined,
+    keywords: normalizeKeywords(event.keywords),
+    entities
   };
 }
 
@@ -294,7 +280,7 @@ function normalizeStructuredChunk(value: unknown, index: number): ManualKnowledg
     key: readString(value.key) || readString(value.chunkId) || readString(value.id) || String(index + 1),
     heading: readString(value.heading) || readString(value.chunkHeading) || eventTitle || `切片 ${index + 1}`,
     content: chunkContent,
-    event: {
+    events: [{
       title: eventTitle || `事件 ${index + 1}`,
       summary: readString(eventValue.summary) || readString(eventValue.eventSummary) || readString(eventValue.content) || readString(eventValue.eventContent) || chunkContent,
       content: readString(eventValue.content) || readString(eventValue.eventContent) || chunkContent,
@@ -309,7 +295,7 @@ function normalizeStructuredChunk(value: unknown, index: number): ManualKnowledg
           `在事件「${eventTitle || `事件 ${index + 1}`}」中被提及`,
         relation: readString(entity.relation) || readString(entity.relationDescription)
       })).filter((entity) => entity.name.length > 0))
-    }
+    }]
   };
 }
 
@@ -494,14 +480,14 @@ function buildDocumentFromNormalizedRows(
       key,
       heading: first.chunkHeading || eventTitle,
       content: chunkContent,
-      event: {
+      events: [{
         title: eventTitle,
         summary: first.eventSummary || first.eventContent || chunkContent,
         content: first.eventContent || chunkContent,
         category: first.eventCategory || undefined,
         keywords,
         entities
-      }
+      }]
     };
   });
 
@@ -553,25 +539,25 @@ function normalizeFlatRow(row: FlatRow): NormalizedRow {
   };
 }
 
-function validateDocument(document: ManualKnowledgeDocument): ManualKnowledgeDocument {
-  if (document.chunks.length === 0) {
+function validateDocument(document: ManualKnowledgeDocument, exportFormat = false): ManualKnowledgeDocument {
+  if (!exportFormat && document.chunks.length === 0) {
     throw new Error("没有可导入的切片");
   }
   for (const [index, chunk] of document.chunks.entries()) {
-    if (!chunk.content.trim()) {
+    if (!exportFormat && !chunk.content.trim()) {
       throw new Error(`第 ${index + 1} 个切片缺少“原文切片”`);
     }
-    if (!chunk.event.title.trim()) {
-      throw new Error(`第 ${index + 1} 个切片缺少“事件标题”`);
-    }
-    if (chunk.event.entities.length === 0) {
-      throw new Error(`第 ${index + 1} 个事件没有实体；至少需要一行实体数据`);
+    for (const event of chunk.events) {
+      if (!event.title.trim()) throw new Error(`第 ${index + 1} 个切片缺少“事件标题”`);
+      if (!exportFormat && event.entities.length === 0) {
+        throw new Error(`第 ${index + 1} 个事件没有实体；至少需要一行实体数据`);
+      }
     }
   }
   return {
+    ...document,
     title: document.title.trim() || "网页版 AI 导入",
-    source: normalizeSource(document.source),
-    chunks: document.chunks
+    source: normalizeSource(document.source)
   };
 }
 

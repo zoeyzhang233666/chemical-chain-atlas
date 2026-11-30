@@ -91,14 +91,7 @@ export class IngestionService {
       totalChunks: chunking.chunks.length
     });
 
-    onProgress?.({
-      stage: "EMBEDDING_CHUNKS",
-      message: "正在生成切片向量",
-      progress: 35,
-      chunkCount: chunking.chunks.length,
-      totalChunks: chunking.chunks.length
-    });
-    const chunkEmbeddings = await this.embeddings.batchGenerate(chunking.chunks.map((chunk) => `${chunk.heading}\n${chunk.content}`));
+    const chunkEmbeddings = input.embed === false ? [] : await this.embedChunks(chunking.chunks, onProgress);
 
     const preparedEvents = extract
       ? await this.prepareEvents({
@@ -168,7 +161,7 @@ export class IngestionService {
             chunk.rawContent,
             chunk.rank,
             chunk.sectionIds,
-            toVectorLiteral(chunkEmbeddings[index])
+            chunkEmbeddings[index] ? toVectorLiteral(chunkEmbeddings[index]) : null
           ]
         );
       }
@@ -272,6 +265,20 @@ export class IngestionService {
     } finally {
       client.release();
     }
+  }
+
+  private async embedChunks(
+    chunks: Array<{ heading: string; content: string }>,
+    onProgress?: (update: IngestProgressUpdate) => void
+  ) {
+    onProgress?.({
+      stage: "EMBEDDING_CHUNKS",
+      message: "正在生成切片向量",
+      progress: 35,
+      chunkCount: chunks.length,
+      totalChunks: chunks.length
+    });
+    return this.embeddings.batchGenerate(chunks.map((chunk) => `${chunk.heading}\n${chunk.content}`));
   }
 
   private async prepareEvents(input: {

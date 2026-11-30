@@ -4,12 +4,15 @@ import { embeddingClient, type EmbeddingClient } from "../ai/embedding-client.js
 import { llmClient, type LlmClient } from "../ai/llm-client.js";
 import { rerankClient, type RerankClient } from "../ai/rerank-client.js";
 import { MAX_SEARCH_TOP_K, aiSettingsService } from "./ai-settings-service.js";
+import { equivalentTopicNames, questionTopics } from "./question-topics.js";
 import {
   assertSourcesAccessible,
   coarseRankEventsByContent,
   getEventIdsByEntityIds,
   getEventsWithEntityIds,
+  getProjectGraph,
   getSectionsForEvents,
+  hasIndexedQueryVectors,
   searchChunksByVector,
   searchEntitiesByName,
   searchEntitiesByText,
@@ -57,25 +60,101 @@ export class SearchService {
     private readonly reranker: RerankClient = rerankClient
   ) {}
 
-  async search(input: SearchInput, tenantId = config.DEFAULT_TENANT_ID, emit?: SearchProgressEmitter): Promise<SearchResult> {
+  async search(input: SearchInput, tenantId = config.DEFAULT_TENANT_ID, emit?: SearchProgressEmitter, signal?: AbortSignal): Promise<SearchResult> {
     const strategy = input.strategy ?? "multi";
     if (strategy !== "vector" && strategy !== "multi") {
       throw new Error(`Unsupported search strategy: ${String(strategy)}`);
     }
 
+    signal?.throwIfAborted();
     await assertSourcesAccessible(input.sourceIds, tenantId);
     if (strategy === "vector") {
-      return this.vectorSearch(input, emit);
+      return this.vectorSearch(input, emit, signal);
     }
-    return this.multiSearch(input, emit);
+    if (input.groundToTopics) {
+      const precise = await this.topicSearch(input, tenantId, emit, signal);
+      if (precise) return precise;
+    }
+    return this.multiSearch(input, emit, signal);
   }
 
-  async vectorSearch(input: SearchInput, emit?: SearchProgressEmitter): Promise<SearchResult> {
+  private async topicSearch(
+    input: SearchInput,
+    tenantId: string,
+    emit?: SearchProgressEmitter,
+    signal?: AbortSignal
+  ): Promise<SearchResult | undefined> {
+    const topics = questionTopics(input.query);
+    if (!topics.length) return undefined;
+    const timings: Record<string, number> = {};
+    const sources = input.sourceIds.slice(0, 4);
+    const names = [...new Map(topics.flatMap((topic) =>
+      equivalentTopicNames(topic).map((name) => [name.toLowerCase(), { topic, name }] as const),
+    )).values()].slice(0, 6);
+    const matches = await timed(timings, "topicEvidence", () => Promise.all(
+      sources.flatMap((sourceId) => names.map(async ({ topic, name }) => ({
+        topic,
+        name,
+        graph: await getProjectGraph({ sourceId, tenantId, query: name, limit: 24 })
+      })))
+    ), emit, {
+      title: "主题和关系检索",
+      detail: `在项目标题、原文和实体关系中查找：${topics.join("、")}`
+    });
+    signal?.throwIfAborted();
+    const ranked = new Map<string, { score: number; topic: string }>();
+    const matchedEntities = new Map<string, SearchTrace["recalledEntities"][number]>();
+    for (const { topic, name, graph } of matches) {
+      const key = normalizeSearchText(name);
+      for (const entity of graph.entities) {
+        if (!normalizeSearchText(entity.name).includes(key)) continue;
+        matchedEntities.set(entity.id, { id: entity.id, name: entity.name, type: entity.type, score: 1 });
+      }
+      for (const [index, event] of graph.events.entries()) {
+        // The graph endpoint has already required a title, relation or original-text hit.
+        const score = 1 + Number(normalizeSearchText(event.title).includes(key)) * 3 + 1 / (index + 1);
+        if ((ranked.get(event.id)?.score ?? 0) >= score) continue;
+        ranked.set(event.id, { score, topic });
+      }
+    }
+    const eventDetails = await getEventsWithEntityIds([...ranked.keys()]);
+    const events = [...eventDetails.values()].map((event) => ({
+      ...event,
+      score: (ranked.get(event.id)?.score ?? 0) + Math.min(3, lexicalEventScore(input.query, event))
+    }))
+      .sort((left, right) => (right.score ?? 0) - (left.score ?? 0) || left.id.localeCompare(right.id));
+    const topK = input.topK ?? (await aiSettingsService.getRuntimeSettings()).defaultSearchTopK;
+    const sections = (await this.sectionsForSelectedEvents(events.map((item) => item.id), events,
+      resolveFinalSearchTopK(topK)))
+      .map((section) => ({ ...section, matchedTopic: section.eventId ? ranked.get(section.eventId)?.topic : undefined }));
+    signal?.throwIfAborted();
+    if (!sections.length) return undefined;
+    const traceId = randomUUID();
+    const snapshots = toTraceEvents(events);
+    const eventIds = events.map((event) => event.id);
+    emitSearchStep(emit, timings, "topicEvidence", {
+      title: "主题和关系检索",
+      detail: `定位 ${sections.length} 个可打开原文的证据片段`,
+      payload: snapshots.slice(0, 12)
+    });
+    return {
+      traceId,
+      sections,
+      trace: input.returnTrace ? {
+        traceId, query: input.query, searchMode: input.searchMode ?? "fast", queryEntities: topics,
+        recalledEntities: [...matchedEntities.values()], entityEventIds: eventIds, queryEventIds: [],
+        expandedEventIds: [], coarseRankedEventIds: eventIds, rerankedEventIds: eventIds,
+        rerankedEvents: snapshots, timings
+      } : undefined
+    };
+  }
+
+  async vectorSearch(input: SearchInput, emit?: SearchProgressEmitter, signal?: AbortSignal): Promise<SearchResult> {
     const runtimeSettings = await aiSettingsService.getRuntimeSettings();
     const topK = resolveFinalSearchTopK(input.multi?.maxSections ?? input.topK ?? runtimeSettings.defaultSearchTopK);
     const traceId = randomUUID();
     const timings: Record<string, number> = {};
-    const queryVector = await timed(timings, "queryEmbedding", () => this.embeddings.generate(input.query), emit, {
+    const queryVector = await timed(timings, "queryEmbedding", () => this.embeddings.generate(input.query, signal), emit, {
       title: "查询向量化",
       detail: "把用户问题转成向量，用于向量召回。"
     });
@@ -93,7 +172,7 @@ export class SearchService {
     };
   }
 
-  async multiSearch(input: SearchInput, emit?: SearchProgressEmitter): Promise<SearchResult> {
+  async multiSearch(input: SearchInput, emit?: SearchProgressEmitter, signal?: AbortSignal): Promise<SearchResult> {
     const runtimeSettings = await aiSettingsService.getRuntimeSettings();
     const options = resolveMultiOptions(input, runtimeSettings.defaultSearchTopK);
     const searchMode = input.searchMode ?? runtimeSettings.defaultSearchMode;
@@ -113,11 +192,19 @@ export class SearchService {
       timings
     };
 
-    const queryEmbedding = await timedOptional(timings, "queryEmbedding", () => this.embeddings.generate(input.query), emit, {
+    const fastEmbeddingDeadline = searchMode === "fast" ? AbortSignal.timeout(10_000) : undefined;
+    const embeddingSignal = signal && fastEmbeddingDeadline ? AbortSignal.any([signal, fastEmbeddingDeadline])
+      : fastEmbeddingDeadline ?? signal;
+    const canUseVectors = !input.groundToTopics ||
+      (runtimeSettings.hasRemoteEmbedding && await hasIndexedQueryVectors(input.sourceIds));
+    const queryEmbedding = canUseVectors ? await timedOptional(timings, "queryEmbedding", () => this.embeddings.generate(input.query, embeddingSignal), emit, {
       title: "查询向量化",
       detail: "把用户问题转成向量，用于召回相关事件和切片。"
-    }, (error) => `查询向量化不可用，已继续使用文本检索：${formatSearchError(error)}`);
-    const queryVector = queryEmbedding.value;
+    }, (error) => `查询向量化不可用，已继续使用文本检索：${formatSearchError(error)}`) : {
+      value: undefined, fallbackDetail: "没有可用的查询向量连接或索引，使用文本和实体关系检索"
+    };
+    signal?.throwIfAborted();
+    const queryVector = queryEmbedding.value ?? null;
     if (!queryVector) {
       appendFallbackReason(trace, queryEmbedding.fallbackDetail);
     }
@@ -149,7 +236,7 @@ export class SearchService {
         }))
       });
     } else {
-      queryEntities = uniqueEntityNames(await timed(timings, "step1ExtractEntities", () => this.llm.extractNamedEntities(input.query), emit, {
+      queryEntities = uniqueEntityNames(await timed(timings, "step1ExtractEntities", () => this.llm.extractNamedEntities(input.query, signal), emit, {
         title: "抽取查询实体",
         detail: "识别用户问题中的关键实体。"
       }));
@@ -168,7 +255,7 @@ export class SearchService {
         });
         const vectorPromise = queryVector && queryEntities.length > 0
           ? timedOptional(timings, "step2EntityVectors", async () => {
-              const vectors = await this.embeddings.batchGenerate(queryEntities);
+              const vectors = await this.embeddings.batchGenerate(queryEntities, ...(signal ? [signal] : []));
               if (vectors.length !== queryEntities.length) {
                 throw new Error(`entity embedding count mismatch: expected=${queryEntities.length}, actual=${vectors.length}`);
               }
@@ -273,6 +360,7 @@ export class SearchService {
       payload: trace.textEvents
     });
 
+    signal?.throwIfAborted();
     const seedEventIds = unique([
       ...entityEventIds,
       ...queryEvents.map((event) => event.id),
@@ -304,7 +392,7 @@ export class SearchService {
       });
       return {
         traceId,
-        sections: fallbackSections.slice(0, options.maxSections).map((section) => ({ ...section })),
+        sections: filterChunkFallback(fallbackSections, options.similarityThreshold).slice(0, options.maxSections),
         trace: input.returnTrace ? trace : undefined
       };
     }
@@ -387,25 +475,31 @@ export class SearchService {
       payload: trace.coarseRankedEvents
     });
 
+    signal?.throwIfAborted();
     const rerankStepKey = searchMode === "fast" ? "step7RerankModel" : "step7LlmRerank";
-    let selectedIds = await timed(timings, rerankStepKey, () => (
+    const reranked = await timedOptional(timings, rerankStepKey, () => (
       searchMode === "fast"
         ? this.reranker.rerankEvents({
             query: input.query,
             candidates: coarseRanked,
-            topK: options.rerankTopK
+            topK: options.rerankTopK,
+            ...(signal ? { signal } : {})
           })
         : this.llm.rerankEvents({
             query: input.query,
             candidates: coarseRanked,
-            topK: options.rerankTopK
+            topK: options.rerankTopK,
+            ...(signal ? { signal } : {})
           })
     ), emit, {
       title: searchMode === "fast" ? "Rerank 模型重排" : "LLM 重排",
       detail: searchMode === "fast"
         ? "用 rerank 模型对候选事件排序，不调用 LLM 过滤。"
         : "让 LLM 根据问题从候选事件中选择最终事件。"
-    });
+    }, (error) => `重排不可用，已保留粗排：${formatSearchError(error)}`);
+    signal?.throwIfAborted();
+    if (reranked.fallbackDetail) appendFallbackReason(trace, reranked.fallbackDetail);
+    let selectedIds = (reranked.value ?? []).filter((id) => coarseRanked.some((event) => event.id === id));
     if (selectedIds.length === 0) {
       const fallbackDetail = searchMode === "fast"
         ? "rerank model returned no ids; used coarse rank"
@@ -414,6 +508,11 @@ export class SearchService {
       selectedIds = coarseRanked.slice(0, options.rerankTopK).map((event) => event.id);
     }
     selectedIds = filterUsefulEventIds(input.query, selectedIds, coarseRanked, options.rerankTopK, Boolean(queryVector));
+    if (input.groundToTopics && !queryVector) {
+      const supported = new Set(coarseRanked.filter((event) => lexicalEventScore(input.query, event) > 0)
+        .map((event) => event.id));
+      selectedIds = selectedIds.filter((id) => supported.has(id));
+    }
     trace.rerankedEventIds = selectedIds;
     const eventSnapshotById = new Map((trace.eventSnapshots ?? []).map((event) => [event.id, event]));
     trace.rerankedEvents = selectedIds.map((id) => eventSnapshotById.get(id)).filter((event): event is SearchTraceEvent => Boolean(event));
@@ -423,7 +522,7 @@ export class SearchService {
       payload: trace.rerankedEvents.length > 0 ? trace.rerankedEvents : undefined
     });
 
-    const sections = await timed(timings, "step8FetchChunks", () => this.sectionsForSelectedEvents(selectedIds, coarseRanked, options.maxSections), emit, {
+    let sections = await timed(timings, "step8FetchChunks", () => this.sectionsForSelectedEvents(selectedIds, coarseRanked, options.maxSections), emit, {
       title: "回取关联切片",
       detail: "读取最终事件关联的原文切片。"
     });
@@ -438,6 +537,20 @@ export class SearchService {
       }))
     });
 
+    if (!sections.length && queryVector) {
+      signal?.throwIfAborted();
+      const fallback = await timedOptional(timings, "fallbackVectorChunks", () => searchChunksByVector({
+        sourceIds: input.sourceIds,
+        queryVector,
+        topK: options.maxSections
+      }), emit, {
+        title: "向量召回切片",
+        detail: "最终事件没有可用原文，尝试召回相关切片。"
+      }, (error) => `切片向量召回不可用：${formatSearchError(error)}`);
+      sections = filterChunkFallback(fallback.value ?? [], options.similarityThreshold);
+      appendFallbackReason(trace, fallback.fallbackDetail ?? "no event sections; tried vector chunk search");
+    }
+    signal?.throwIfAborted();
     return {
       traceId,
       sections: sections.slice(0, options.maxSections),
@@ -569,24 +682,28 @@ export class SearchService {
     eventIds: string[],
     rankedEvents: EventRecord[],
     maxSections: number
-  ): Promise<SearchSection[]> {
+  ): Promise<Array<SearchSection & { eventId?: string }>> {
     const scoreByEventId = new Map(rankedEvents.map((event) => [event.id, event.score ?? 0]));
+    const eventById = new Map(rankedEvents.map((event) => [event.id, event]));
     const rawSections = await getSectionsForEvents(eventIds);
     const seenChunks = new Set<string>();
-    const sections: SearchSection[] = [];
+    const sections: Array<SearchSection & { eventId?: string }> = [];
     for (const section of rawSections) {
       if (seenChunks.has(section.chunkId)) {
         continue;
       }
       seenChunks.add(section.chunkId);
       sections.push({
+        eventId: section.eventId,
         chunkId: section.chunkId,
         sourceId: section.sourceId,
         documentId: section.documentId,
         heading: section.heading,
         content: section.content,
         rank: section.rank,
-        score: scoreByEventId.get(section.eventId) ?? 0
+        score: scoreByEventId.get(section.eventId) ?? 0,
+        eventTitle: eventById.get(section.eventId)?.title,
+        eventSummary: eventById.get(section.eventId)?.summary
       });
       if (sections.length >= maxSections) {
         break;
@@ -594,6 +711,10 @@ export class SearchService {
     }
     return sections;
   }
+}
+
+function filterChunkFallback(sections: SearchSection[], threshold: number): SearchSection[] {
+  return sections.filter((section) => section.score > 0 && section.score >= threshold);
 }
 
 function rankEventsByTextFallback(
@@ -646,7 +767,7 @@ function filterUsefulEventIds(
       return true;
     }
     const score = event.score ?? 0;
-    if (score >= minVectorScore && (index === 0 || bestScore >= 0.48)) {
+    if (score >= minVectorScore && (index === 0 || score >= 0.48)) {
       return true;
     }
     return false;
@@ -668,7 +789,8 @@ function lexicalEventScore(query: string, event: EventRecord): number {
 }
 
 function extractSearchTerms(query: string): string[] {
-  const normalized = query.normalize("NFKC").toLowerCase();
+  const normalized = query.normalize("NFKC").toLowerCase()
+    .replace(/请问|帮我(?:查一下|看看)?|想了解|有哪些|是什么|都有什么|有什么|一下|能不能/g, " ");
   const terms = normalized
     .split(/[^\p{L}\p{N}]+/u)
     .map((term) => normalizeSearchText(term))

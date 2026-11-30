@@ -17,8 +17,6 @@ import { api } from "../lib/api";
 import {
   chainAtlas,
   chainRelations,
-  chemicalIdentityTerms,
-  matchBelongsToChemical,
   normalizeAtlasSearch,
   type ChainNode,
   type ChainTrack,
@@ -45,22 +43,18 @@ function visibleNodes(nodes: ChainNode[], expanded: Set<string>): ChainNode[] {
 }
 
 export type AtlasKnowledgeOpenInput = {
-  entityIds: string[];
+  names: string[];
   title: string;
   chemical?: Chemical;
-  terms?: string[];
-  cas?: string;
   projectId?: string;
 };
 
 export default function ChainAtlasWorkspace({
   project,
-  onOpenEntity,
   onOpenKnowledge,
 }: {
   project: SourceRecord | null;
-  onOpenEntity: (entityId: string) => void;
-  onOpenKnowledge?: (input: AtlasKnowledgeOpenInput) => void;
+  onOpenKnowledge: (input: AtlasKnowledgeOpenInput) => void;
 }) {
   const { t } = useI18n();
   const [track, setTrack] = useState<ChainTrack>("source");
@@ -72,7 +66,6 @@ export default function ChainAtlasWorkspace({
   const searchTerm = normalizeAtlasSearch(useDeferredValue(query));
   const [scope, setScope] = useState<"library" | "project">("library");
   const projectId = scope === "project" && !project?.archivedAt ? project?.id : undefined;
-  const [expandedMatch, setExpandedMatch] = useState<string>();
   const [retry, setRetry] = useState(0);
   const content = useRef<HTMLDivElement>(null);
   const atlas = chainAtlas[track];
@@ -133,26 +126,19 @@ export default function ChainAtlasWorkspace({
     setSelections(current => ({ ...current, [track]: updater(current[track]) }));
   }
 
-  function clearRowFeedback() {
-    setExpandedMatch(undefined);
-  }
-
   function chooseTrack(value: ChainTrack) {
     setTrack(value);
     setQuery("");
-    clearRowFeedback();
     content.current?.scrollTo(0, 0);
   }
 
   function chooseRoot(item: ChainNode) {
     setQuery("");
-    clearRowFeedback();
     updateSelection(() => collapsedSelection(item.id));
     content.current?.scrollTo(0, 0);
   }
 
   function toggleNode(item: ChainNode) {
-    clearRowFeedback();
     updateSelection(current => {
       const expanded = new Set(current.expanded);
       if (expanded.has(item.id)) expanded.delete(item.id);
@@ -170,7 +156,6 @@ export default function ChainAtlasWorkspace({
       focusedId: item.id === targetRoot.id ? undefined : item.id,
     }));
     setQuery("");
-    clearRowFeedback();
   }
 
   useEffect(() => {
@@ -183,7 +168,6 @@ export default function ChainAtlasWorkspace({
     updateSelection(() => open
       ? { expanded: new Set(branches.map(item => item.id)) }
       : collapsedSelection());
-    clearRowFeedback();
     content.current?.scrollTo(0, 0);
   }
 
@@ -196,73 +180,20 @@ export default function ChainAtlasWorkspace({
     return [...matches.values()];
   }
 
-  function knowledgeMatches(item: ChainNode, matches: ChainAtlasEntityMatch[]) {
-    if (!item.chemical) return [];
-    return matches.filter((match) =>
-      matchBelongsToChemical(match.name, item.chemical!, match.description),
-    );
-  }
-
-  function openMatch(item: ChainNode, matches: ChainAtlasEntityMatch[]) {
-    if (item.chemical && onOpenKnowledge) {
-      const confirmed = knowledgeMatches(item, matches);
-      if (confirmed.length > 0) {
-        clearRowFeedback();
-        onOpenKnowledge({
-          entityIds: confirmed.map((match) => match.id),
-          title: item.chemical.name || item.label,
-          chemical: item.chemical,
-          terms: chemicalIdentityTerms(item.chemical),
-          cas: item.chemical.cas,
-          projectId,
-        });
-        return;
-      }
-      // Unconfirmed identity: never fall back to aggregating all matches.
-      if (matches.length === 1) {
-        clearRowFeedback();
-        onOpenEntity(matches[0].id);
-      } else if (matches.length > 1) {
-        setExpandedMatch((current) => (current === item.id ? undefined : item.id));
-      }
-      return;
-    }
-    if (matches.length === 1) {
-      clearRowFeedback();
-      onOpenEntity(matches[0].id);
-    } else {
-      setExpandedMatch((current) => (current === item.id ? undefined : item.id));
-    }
-  }
-
-  function renderMatches(item: ChainNode, matches: ChainAtlasEntityMatch[]) {
-    if (expandedMatch !== item.id || matches.length < 2) return null;
-    return (
-      <div className="chain-atlas-matches">
-        {matches.map(match => (
-          <button key={match.id} type="button" onClick={() => onOpenEntity(match.id)}>
-            <Database size={15} />
-            <span><strong>{match.name}</strong><small>{match.sourceName} · {match.type}</small></span>
-            <ArrowUpRight size={15} />
-          </button>
-        ))}
-      </div>
-    );
-  }
-
   function renderMatchAction(item: ChainNode, matches: ChainAtlasEntityMatch[]) {
     if (!matches.length) return null;
     return (
-      <button type="button" className="chain-atlas-match" onClick={() => openMatch(item, matches)}
-        aria-expanded={matches.length > 1 ? expandedMatch === item.id : undefined}
-        aria-label={`${item.chemical ? t("查看知识", "View knowledge") : t("查看知识库记录", "View library records")} ${item.label}`}>
+      <button type="button" className="chain-atlas-match"
+        onClick={() => onOpenKnowledge({
+          names: item.terms,
+          title: item.chemical?.name ?? item.label,
+          chemical: item.chemical,
+          projectId,
+        })}
+        aria-label={`${t("查看知识", "View knowledge")} ${item.label}`}>
         <Database size={13} />
-        <span>{item.chemical && knowledgeMatches(item, matches).length > 0
-          ? t("查看知识", "View knowledge")
-          : matches.length === 1
-            ? t("查看实体", "View entity")
-            : t(`${matches.length} 个实体`, `${matches.length} entities`)}</span>
-        <ArrowUpRight size={13} />
+        <span>{t("查看知识", "View knowledge")}</span>
+        <ArrowUpRight size={15} />
       </button>
     );
   }
@@ -315,7 +246,6 @@ export default function ChainAtlasWorkspace({
           ) : <span className="chain-atlas-row-main">{rowContent}</span>}
           {renderMatchAction(item, matches)}
         </div>
-        {renderMatches(item, matches)}
         {!searchResult && open && branch ? (
           <ul className="chain-atlas-children">{item.children.map(child => renderNode(child, false))}</ul>
         ) : null}
@@ -366,15 +296,15 @@ export default function ChainAtlasWorkspace({
               <Search size={16} aria-hidden="true" />
               <input value={query} type="search" aria-label={t("搜索图谱节点", "Search atlas nodes")}
                 placeholder={t("搜索标准名称、别名、CAS 或行业编码", "Search names, aliases, CAS or industry codes")}
-                onChange={event => { setQuery(event.target.value); clearRowFeedback(); }} />
-              {query ? <button type="button" onClick={() => { setQuery(""); clearRowFeedback(); }}
+                onChange={event => { setQuery(event.target.value); }} />
+              {query ? <button type="button" onClick={() => { setQuery(""); }}
                 aria-label={t("清空搜索", "Clear search")}><X size={15} /></button> : null}
             </div>
             <label className="chain-atlas-scope">
               <Database size={15} aria-hidden="true" />
               <select aria-label={t("实体查询范围", "Entity lookup scope")}
                 value={projectId ? "project" : "library"}
-                onChange={event => { setScope(event.target.value === "project" ? "project" : "library"); clearRowFeedback(); }}>
+                onChange={event => { setScope(event.target.value === "project" ? "project" : "library"); }}>
                 <option value="library">{t("全部知识库", "Entire library")}</option>
                 {project && !project.archivedAt ? <option value="project">{t("当前项目", "Current project")} · {project.name}</option> : null}
               </select>
@@ -409,7 +339,6 @@ export default function ChainAtlasWorkspace({
                 ) : null}
               </div>
             </div>
-            {root && !searchTerm ? renderMatches(root, rootMatches) : null}
 
             {failed ? (
               <p className="chain-atlas-status" role="status">

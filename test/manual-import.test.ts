@@ -16,7 +16,7 @@ describe("manual knowledge import", () => {
     const result = parseManualKnowledge(csv, { format: "csv" });
     expect(result.title).toBe("煤化工");
     expect(result.chunks).toHaveLength(1);
-    expect(result.chunks[0].event.entities.map((entity) => entity.name)).toEqual(["煤", "合成气"]);
+    expect(result.chunks[0].events[0].entities.map((entity) => entity.name)).toEqual(["煤", "合成气"]);
   });
 
   it("parses Markdown table rows", () => {
@@ -26,8 +26,8 @@ describe("manual knowledge import", () => {
       "| 氯碱产业链 | 1 | 电解食盐水 | 食盐水电解生成烧碱和氯气 | 氯碱电解 | 食盐水经电解转化 | 食盐水电解生成烧碱、氯气和氢气 | 生产工艺 | 食盐水；烧碱 | 原料 | 食盐水 | 电解原料 |"
     ].join("\n");
     const result = parseManualKnowledge(markdown, { format: "markdown" });
-    expect(result.chunks[0].event.title).toBe("氯碱电解");
-    expect(result.chunks[0].event.entities[0].type).toBe("原料");
+    expect(result.chunks[0].events[0].title).toBe("氯碱电解");
+    expect(result.chunks[0].events[0].entities[0].type).toBe("原料");
   });
 
   it("parses structured JSON", () => {
@@ -49,7 +49,7 @@ describe("manual knowledge import", () => {
       }]
     }), { format: "json" });
     expect(result.title).toBe("甲醇产业链");
-    expect(result.chunks[0].event.entities).toHaveLength(2);
+    expect(result.chunks[0].events[0].entities).toHaveLength(2);
   });
 
   it("restores multiple documents from project export CSV", () => {
@@ -95,11 +95,54 @@ describe("manual knowledge import", () => {
     }), { format: "json" });
     expect(documents).toHaveLength(1);
     expect(documents[0].title).toBe("聚氨酯产业链");
-    expect(documents[0].chunks[0].event.entities[0]).toEqual({
+    expect(documents[0].chunks[0].events[0].entities[0]).toEqual({
       type: "原料",
       name: "环氧丙烷",
       description: "聚醚多元醇原料",
       relation: "开环聚合的原料"
     });
+  });
+
+  it("keeps books and physical chunks separate in a full SAG export", () => {
+    const documents = parseManualKnowledgeDocuments(JSON.stringify({
+      schemaVersion: 1,
+      project: { name: "合并导出" },
+      documents: [
+        {
+          title: "塑料产业资料",
+          sourceName: "上册",
+          sourceAuthor: "上册作者",
+          content: "上册原文",
+          chunks: [
+            { id: "1", heading: "第一章", content: "同一切片的原文", events: [
+              { title: "质量检测", content: "记录外观" },
+              { title: "尺寸检测", content: "记录尺寸" }
+            ] },
+            { id: "2", heading: "附录", content: "只有原文的切片", events: [] }
+          ],
+          eventsWithoutChunk: [{ title: "独立事件", content: "文档层级摘要" }]
+        },
+        { title: "塑料产业资料", sourceName: "下册", content: "尚未提取事件的原文", chunks: [], eventsWithoutChunk: [] }
+      ]
+    }));
+    expect(documents).toHaveLength(2);
+    expect(documents.map(({ source }) => source?.name)).toEqual(["上册", "下册"]);
+    expect(documents[0].source?.author).toBe("上册作者");
+    expect(documents[0].chunks.map(({ key }) => key)).toEqual(["1", "2"]);
+    expect(documents[0].chunks[0].events.map(({ title }) => title)).toEqual(["质量检测", "尺寸检测"]);
+    expect(documents[0].chunks[1].events).toEqual([]);
+    expect(documents[0].eventsWithoutChunk?.[0].title).toBe("独立事件");
+    expect(documents[1].chunks).toEqual([]);
+    expect(documents[1].content).toBe("尚未提取事件的原文");
+  });
+
+  it("recognizes an agent's root array of documents", () => {
+    const chunk = { heading: "检测", content: "记录检测结果", event: {
+      title: "记录质量", entities: [{ type: "产品", name: "树脂" }]
+    } };
+    const documents = parseManualKnowledgeDocuments(JSON.stringify([
+      { title: "上册", chunks: [chunk] }, { title: "下册", chunks: [chunk] }
+    ]));
+    expect(documents.map(({ title }) => title)).toEqual(["上册", "下册"]);
   });
 });

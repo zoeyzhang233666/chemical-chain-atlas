@@ -422,42 +422,6 @@ button.chain-atlas-row-main:hover .chain-atlas-node-label {
   box-shadow: 0 0 0 1px var(--atlas-line);
 }
 
-.chain-atlas-matches {
-  display: grid;
-  gap: 4px;
-  margin: 4px 6px 9px 39px;
-}
-
-.chain-atlas-matches button {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 40px;
-  border: 1px solid var(--hairline);
-  border-radius: 8px;
-  padding: 5px 9px;
-  background: var(--surface-panel);
-  color: var(--atlas-accent);
-  text-align: left;
-}
-
-.chain-atlas-matches button:hover {
-  border-color: var(--atlas-line);
-  background: var(--atlas-wash);
-}
-
-.chain-atlas-matches button span {
-  display: grid;
-  flex: 1;
-  gap: 2px;
-  font-size: .78rem;
-  color: var(--text);
-}
-
-.chain-atlas-matches button small {
-  color: var(--text-muted);
-}
-
 .chain-atlas-status {
   margin: 0 0 10px;
   padding: 6px 8px;

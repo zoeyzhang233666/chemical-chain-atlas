@@ -1,4 +1,4 @@
-const { app, BrowserWindow, dialog, protocol, session, shell } = require('electron');
+const { app, BrowserWindow, clipboard, dialog, ipcMain, protocol, session, shell } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
 const { startRuntime } = require('./runtime.cjs');
@@ -11,7 +11,7 @@ protocol.registerSchemesAsPrivileged([
 ]);
 
 const smokeMode = process.env.SAG_V1_SMOKE_DATA &&
-  process.argv.find(arg => /^--desktop-smoke=(write|read|upgrade)$/.test(arg))?.split('=')[1];
+  process.argv.find(arg => /^--desktop-smoke=(write|read|upgrade|graph)$/.test(arg))?.split('=')[1];
 app.setName(productName);
 const profile = smokeMode
   ? path.resolve(process.env.SAG_V1_SMOKE_DATA)
@@ -31,6 +31,14 @@ function isAppUrl(value) {
     return false;
   }
 }
+
+ipcMain.handle('atlas:copy-mcp-config', (event, text) => {
+  if (event.sender !== window?.webContents || event.senderFrame?.parent !== null ||
+      !isAppUrl(event.senderFrame.url) || typeof text !== 'string' || !text || text.length > 8192) {
+    throw new Error('Invalid MCP clipboard request');
+  }
+  clipboard.writeText(text);
+});
 
 function rendererSession() {
   const isolatedSession = session.fromPartition('persist:sag-v1');
@@ -69,6 +77,8 @@ async function openWindow() {
       session: rendererSession(),
       nodeIntegration: false,
       contextIsolation: true,
+      backgroundThrottling: smokeMode !== 'graph',
+      preload: path.join(__dirname, 'preload.cjs'),
       sandbox: true,
       webSecurity: true,
       webviewTag: false
@@ -122,7 +132,11 @@ if (!app.requestSingleInstanceLock()) {
     void exit(0);
   });
   startup = app.whenReady().then(async () => {
-    runtime = await startRuntime({ resources, profile, logs, smoke: Boolean(smokeMode), log });
+    const smokePort = smokeMode ? Number(process.env.SAG_V1_SMOKE_PG_PORT) : NaN;
+    const firstDatabasePort = Number.isInteger(smokePort) && smokePort > 0 && smokePort <= 65535 ? smokePort : undefined;
+    runtime = await startRuntime({
+      resources, profile, logs, smoke: Boolean(smokeMode), mcpAutoLaunch: app.isPackaged && !smokeMode, log, firstDatabasePort
+    });
     if (shutdown) return;
     await openWindow();
     if (smokeMode) {

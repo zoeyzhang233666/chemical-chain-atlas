@@ -4,18 +4,16 @@ import type { Readable } from "node:stream";
 import Fastify, { type FastifyReply, type FastifyRequest } from "fastify";
 import fastifyStatic from "@fastify/static";
 import { z } from "zod";
-import { config, SUPPORTED_EMBEDDING_DIMENSIONS } from "../config/env.js";
+import { config } from "../config/env.js";
 import { ingestionService } from "../services/ingestion-service.js";
 import { searchService } from "../services/search-service.js";
 import { graphService } from "../services/graph-service.js";
 import { logger } from "../observability/logger.js";
 import { webuiService } from "../services/webui-service.js";
-import { mcpAgentService } from "../services/mcp-agent-service.js";
-import { aiSettingsService } from "../services/ai-settings-service.js";
+import { desktopSearchInput } from "../mcp/desktop-tools.js";
 import { getPublicMcpSettings } from "../services/mcp-settings-service.js";
 import { listModelCallLogs } from "../observability/model-call-log.js";
 import { projectExportService } from "../services/project-export-service.js";
-import { llmClient } from "../ai/llm-client.js";
 
 const rootDir = process.cwd();
 const webDistDir = path.join(rootDir, "web", "dist");
@@ -74,6 +72,7 @@ const uploadSchema = z.object({
 
 const structuredImportSchema = z.object({
   sourceId: z.guid(),
+  appendToDocumentId: z.guid().optional(),
   title: z.string().min(1).optional(),
   fileName: z.string().min(1).optional(),
   format: z.enum(["auto", "json", "csv", "markdown"]).default("auto"),
@@ -82,6 +81,7 @@ const structuredImportSchema = z.object({
 
 const structuredImportFileJobQuerySchema = z.object({
   sourceId: z.guid(),
+  appendToDocumentId: z.guid().optional(),
   title: z.string().min(1).optional(),
   fileName: z.string().min(1),
   format: z.enum(["auto", "json", "csv", "markdown"]).default("auto")
@@ -105,8 +105,20 @@ const graphQuerySchema = z.object({
   eventIds: z.string().optional(),
   entityIds: z.string().optional(),
   entityName: z.string().trim().max(240).optional(),
+  eventCategory: z.string().trim().max(500).optional(),
+  page: z.coerce.number().int().min(1).max(2_147_483_647).optional(),
   query: z.string().trim().max(120).optional(),
   limit: z.coerce.number().int().positive().max(300).optional()
+});
+
+const projectGraphBodySchema = graphQuerySchema.extend({
+  chunkIds: z.array(z.guid()).max(300).optional(),
+  eventIds: z.array(z.guid()).max(300).optional(),
+  entityIds: z.array(z.guid()).max(300).optional(),
+  eventFilter: z.object({
+    mode: z.enum(["include", "exclude"]),
+    categories: z.array(z.string().trim()),
+  }).optional(),
 });
 
 const chainAtlasMatchSchema = z.object({
@@ -160,49 +172,8 @@ const entityUpdateSchema = z.object({
   description: z.string().optional().nullable()
 });
 
-const createMcpSessionSchema = z.object({
-  title: z.string().min(1).optional(),
-  sourceIds: z.array(z.guid()).optional()
-});
-
-const mcpMessageSchema = z.object({
-  content: z.string().min(1),
-  autoMermaid: z.boolean().optional().default(false)
-});
-
-const mermaidRepairSchema = z.object({
-  source: z.string().min(1).max(20000),
-  error: z.string().max(4000).optional()
-});
-
 const chunkAssetsSchema = z.object({
   chunkIds: z.array(z.guid()).min(1).max(50)
-});
-
-const aiSettingsSchema = z.object({
-  embeddingBaseUrl: z.string().url(),
-  embeddingModel: z.string().min(1),
-  embeddingDimensions: z.literal(SUPPORTED_EMBEDDING_DIMENSIONS),
-  embeddingApiKey: z.string().optional(),
-  clearEmbeddingApiKey: z.boolean().optional(),
-  llmBaseUrl: z.string().url(),
-  llmModel: z.string().min(1),
-  llmApiKey: z.string().optional(),
-  clearLlmApiKey: z.boolean().optional(),
-  llmTimeoutMs: z.number().int().positive(),
-  llmMaxRetries: z.number().int().min(0).max(10),
-  defaultSearchMode: z.enum(["standard", "fast"]).default("fast"),
-  defaultSearchTopK: z.number().int().min(1).max(50).default(10),
-  defaultChunkingMode: z.enum(["heading_strict", "token"]).default("heading_strict"),
-  chunkTokenLimit: z.number().int().min(64).max(8192).default(512),
-  chunkOverlapTokens: z.number().int().min(0).max(4096).default(100),
-  answerSystemPrompt: z.string().max(12000).optional(),
-  mermaidTemplate: z.string().max(20000).optional(),
-  mermaidPendingText: z.string().max(200).optional(),
-  mcpSearchMode: z.enum(["standard", "fast"]).optional(),
-  graphDefaultLayoutStyle: z.enum(["search_layers", "entity_inner", "columns", "spiral"]).optional(),
-  welcomePromptTemplates: z.array(z.string().max(800)).max(8).optional(),
-  longTermMemoryEnabled: z.boolean().optional()
 });
 
 export function buildHttpServer() {
@@ -322,13 +293,6 @@ export function buildHttpServer() {
     return listModelCallLogs(Number.isFinite(after) ? after : 0);
   });
 
-  app.post("/api/mermaid/repair", async (request) => {
-    const input = mermaidRepairSchema.parse(request.body);
-    const repairedSource = await llmClient.repairMermaidDiagram(input);
-    return {
-      repairedSource
-    };
-  });
 
   app.get("/sources", async (request) => {
     const query = request.query as { limit?: string; cursor?: string };
@@ -442,6 +406,16 @@ export function buildHttpServer() {
     return { matches: await webuiService.matchChainAtlasEntities(input) };
   });
 
+  app.post("/api/chain-atlas/knowledge", async request => {
+    const input = chainAtlasMatchSchema.parse(request.body);
+    return webuiService.getAtlasKnowledgeByNames(input);
+  });
+
+  app.get("/api/chain-atlas/entities/:entityId/knowledge", async (request) => {
+    const { entityId } = z.object({ entityId: z.guid() }).parse(request.params);
+    return await webuiService.getAtlasEntityKnowledgeBundle(entityId);
+  });
+
   app.get("/api/projects/:projectId/graph", async (request) => {
     const params = request.params as { projectId: string };
     const query = graphQuerySchema.parse(request.query);
@@ -452,10 +426,18 @@ export function buildHttpServer() {
         eventIds: parseUuidList(query.eventIds),
         entityIds: parseUuidList(query.entityIds),
         entityName: query.entityName,
+        eventCategory: query.eventCategory,
+        page: query.page,
         query: query.query,
         limit: query.limit
       })
     };
+  });
+
+  app.post("/api/projects/:projectId/graph", async (request) => {
+    const { projectId } = z.object({ projectId: z.guid() }).parse(request.params);
+    const input = projectGraphBodySchema.parse(request.body);
+    return { graph: await webuiService.getProjectGraph(projectId, input) };
   });
 
   app.get("/api/projects/:projectId/graph/suggestions", async (request) => {
@@ -565,13 +547,13 @@ export function buildHttpServer() {
 
   app.post("/api/documents/upload", async (request, reply) => {
     const input = uploadSchema.parse(request.body);
-    const result = await webuiService.uploadDocument(input);
+    const result = await webuiService.uploadDocument(desktopToken ? { ...input, extract: false, embed: false } : input);
     return reply.code(201).send(result);
   });
 
   app.post("/api/documents/upload/jobs", async (request, reply) => {
     const input = uploadSchema.parse(request.body);
-    const job = await webuiService.createUploadJob(input);
+    const job = await webuiService.createUploadJob(desktopToken ? { ...input, extract: false, embed: false } : input);
     return reply.code(202).send({ job });
   });
 
@@ -713,71 +695,88 @@ export function buildHttpServer() {
     return webuiService.getKnowledgeAssetsByChunkIds(input.chunkIds);
   });
 
-  app.post("/ingest", async (request, reply) => {
-    const input = ingestSchema.parse(request.body);
-    const result = await ingestionService.ingestDocument(input);
-    return reply.code(201).send(result);
-  });
-
-  app.post("/search", async (request) => {
-    const input = searchSchema.parse(request.body);
-    return searchService.search(input);
-  });
-
-  app.post("/api/search", async (request) => {
-    const input = searchSchema.parse(request.body);
-    return searchService.search(input);
-  });
-
-  app.post("/api/search/stream", async (request, reply) => {
-    const input = searchSchema.parse(request.body);
-    reply.raw.writeHead(200, {
-      "Content-Type": "text/event-stream; charset=utf-8",
-      "Cache-Control": "no-cache, no-store, must-revalidate",
-      "Connection": "keep-alive"
+  if (!desktopToken) {
+    app.post("/ingest", async (request, reply) => {
+      const input = ingestSchema.parse(request.body);
+      const result = await ingestionService.ingestDocument(input);
+      return reply.code(201).send(result);
     });
 
-    const send = (event: string, data: unknown) => {
-      reply.raw.write(`event: ${event}\n`);
-      reply.raw.write(`data: ${JSON.stringify(data)}\n\n`);
-      const flush = (reply.raw as typeof reply.raw & { flush?: () => void }).flush;
-      if (typeof flush === "function") {
-        flush.call(reply.raw);
+    app.post("/search", async (request) => {
+      const input = searchSchema.parse(request.body);
+      return searchService.search(input);
+    });
+
+    app.post("/api/search", async (request) => {
+      const input = searchSchema.parse(request.body);
+      return searchService.search(input);
+    });
+
+    app.post("/api/search/stream", async (request, reply) => {
+      const input = searchSchema.parse(request.body);
+      reply.raw.writeHead(200, {
+        "Content-Type": "text/event-stream; charset=utf-8",
+        "Cache-Control": "no-cache, no-store, must-revalidate",
+        "Connection": "keep-alive"
+      });
+
+      const send = (event: string, data: unknown) => {
+        reply.raw.write(`event: ${event}\n`);
+        reply.raw.write(`data: ${JSON.stringify(data)}\n\n`);
+        const flush = (reply.raw as typeof reply.raw & { flush?: () => void }).flush;
+        if (typeof flush === "function") {
+          flush.call(reply.raw);
+        }
+      };
+
+      try {
+        const result = await searchService.search(input, config.DEFAULT_TENANT_ID, (event) => {
+          send(event.type, event);
+        });
+        send("done", {
+          type: "done",
+          result
+        });
+      } catch (error) {
+        send("error", {
+          type: "error",
+          message: getErrorMessage(error)
+        });
+      } finally {
+        reply.raw.end();
       }
-    };
+    });
+  }
 
-    try {
-      const result = await searchService.search(input, config.DEFAULT_TENANT_ID, (event) => {
-        send(event.type, event);
-      });
-      send("done", {
-        type: "done",
-        result
-      });
-    } catch (error) {
-      send("error", {
-        type: "error",
-        message: getErrorMessage(error)
-      });
-    } finally {
-      reply.raw.end();
-    }
-  });
-
-  app.get("/api/settings/ai", async () => ({
-    settings: await aiSettingsService.getPublicSettings()
+  app.get("/api/mcp/projects", async () => ({
+    projects: (await listActiveProjects()).map(({ id, name, description }) => ({ id, name, description }))
   }));
+
+  app.post("/api/knowledge/search", async (request, reply) => {
+    const { query, projectId, projectIds, limit = 12 } = desktopSearchInput.parse(request.body);
+    const requestedIds = projectIds ? new Set(projectIds) : projectId ? new Set([projectId]) : null;
+    const projects = (await listActiveProjects()).filter((project) => !requestedIds || requestedIds.has(project.id));
+    if (requestedIds && projects.length !== requestedIds.size) {
+      return reply.code(404).send(notFound("PROJECT_NOT_FOUND", "指定的项目中有不存在或已归档的项目，请重新列出可检索的项目。"));
+    }
+
+    const matches = [];
+    for (const project of projects) {
+      const suggestions = await webuiService.searchProjectGraphSuggestions(project.id, {
+        query, limit, includeContent: true
+      });
+      matches.push(...suggestions.map((suggestion) => ({
+        ...suggestion, projectId: project.id, projectName: project.name
+      })));
+      matches.sort((left, right) => right.score - left.score || right.weight - left.weight);
+      matches.length = Math.min(matches.length, limit);
+    }
+    return { query, matches };
+  });
 
   app.get("/api/settings/mcp", async () => ({
     settings: getPublicMcpSettings()
   }));
-
-  app.put("/api/settings/ai", async (request) => {
-    const input = aiSettingsSchema.parse(request.body);
-    return {
-      settings: await aiSettingsService.updateSettings(input)
-    };
-  });
 
   app.get("/events/:eventId", async (request, reply) => {
     const params = request.params as { eventId: string };
@@ -841,7 +840,8 @@ export function buildHttpServer() {
   app.get("/api/entities/:entityId", async (request, reply) => {
     const params = request.params as { entityId: string };
     z.guid().parse(params.entityId);
-    const entity = await webuiService.getEntity(params.entityId);
+    const { eventLimit } = z.object({ eventLimit: z.coerce.number().int().min(1).max(100).optional() }).parse(request.query);
+    const entity = await webuiService.getEntity(params.entityId, undefined, eventLimit);
     if (!entity) {
       return reply.code(404).send(notFound("ENTITY_NOT_FOUND", "实体不存在"));
     }
@@ -861,123 +861,6 @@ export function buildHttpServer() {
     const params = request.params as { entityId: string };
     z.guid().parse(params.entityId);
     return webuiService.deleteEntity(params.entityId);
-  });
-
-  app.post("/api/mcp/sessions", async (request, reply) => {
-    const input = createMcpSessionSchema.parse(request.body);
-    const session = await mcpAgentService.createSession(input);
-    return reply.code(201).send({ session });
-  });
-
-  app.get("/api/mcp/sessions", async () => ({
-    sessions: await mcpAgentService.listSessions()
-  }));
-
-  app.get("/api/projects/:projectId/mcp/sessions", async (request) => {
-    const params = request.params as { projectId: string };
-    z.guid().parse(params.projectId);
-    return {
-      sessions: await mcpAgentService.listSessions({ sourceId: params.projectId })
-    };
-  });
-
-  app.get("/api/mcp/sessions/:sessionId", async (request, reply) => {
-    const params = request.params as { sessionId: string };
-    z.guid().parse(params.sessionId);
-    const detail = await mcpAgentService.getSession(params.sessionId);
-    if (!detail) {
-      return reply.code(404).send(notFound("MCP_SESSION_NOT_FOUND", "MCP 会话不存在"));
-    }
-    return detail;
-  });
-
-  app.post("/api/mcp/sessions/:sessionId/clear", async (request, reply) => {
-    const params = request.params as { sessionId: string };
-    z.guid().parse(params.sessionId);
-    const detail = await mcpAgentService.clearSession(params.sessionId);
-    if (!detail) {
-      return reply.code(404).send(notFound("MCP_SESSION_NOT_FOUND", "MCP 会话不存在"));
-    }
-    return detail;
-  });
-
-  app.delete("/api/mcp/sessions/:sessionId", async (request) => {
-    const params = request.params as { sessionId: string };
-    z.guid().parse(params.sessionId);
-    return mcpAgentService.deleteSession(params.sessionId);
-  });
-
-  app.post("/api/mcp/sessions/:sessionId/messages", async (request, reply) => {
-    const params = request.params as { sessionId: string };
-    z.guid().parse(params.sessionId);
-    const input = mcpMessageSchema.parse(request.body);
-    const result = await mcpAgentService.runUserMessage({
-      sessionId: params.sessionId,
-      content: input.content,
-      autoMermaid: input.autoMermaid
-    });
-    return reply.code(201).send(result);
-  });
-
-  app.post("/api/mcp/sessions/:sessionId/messages/stream", async (request, reply) => {
-    const params = request.params as { sessionId: string };
-    z.guid().parse(params.sessionId);
-    const input = mcpMessageSchema.parse(request.body);
-    const abortController = new AbortController();
-    let completed = false;
-    const abortRun = () => {
-      if (!completed) {
-        abortController.abort();
-      }
-    };
-    request.raw.on("aborted", abortRun);
-    reply.raw.on("close", abortRun);
-
-    reply.raw.writeHead(200, {
-      "Content-Type": "text/event-stream; charset=utf-8",
-      "Cache-Control": "no-cache, no-store, must-revalidate",
-      "Connection": "keep-alive"
-    });
-    reply.raw.write(": connected\n\n");
-    const heartbeat = setInterval(() => {
-      if (!abortController.signal.aborted && !reply.raw.destroyed && !reply.raw.writableEnded) {
-        reply.raw.write(": heartbeat\n\n");
-      }
-    }, 15_000);
-
-    const send = (event: string, data: unknown) => {
-      if (abortController.signal.aborted || reply.raw.destroyed || reply.raw.writableEnded) {
-        return;
-      }
-      reply.raw.write(`event: ${event}\n`);
-      reply.raw.write(`data: ${JSON.stringify(data)}\n\n`);
-    };
-
-    try {
-      await mcpAgentService.runUserMessage({
-        sessionId: params.sessionId,
-        content: input.content,
-        autoMermaid: input.autoMermaid,
-        signal: abortController.signal
-      }, config.DEFAULT_TENANT_ID, (event) => {
-        send(event.type, event);
-      });
-    } catch (error) {
-      if (!isAbortError(error)) {
-        send("error", {
-          type: "error",
-          message: getErrorMessage(error)
-        });
-      }
-    } finally {
-      completed = true;
-      clearInterval(heartbeat);
-      request.raw.off("aborted", abortRun);
-      reply.raw.off("close", abortRun);
-      if (!reply.raw.destroyed && !reply.raw.writableEnded) {
-        reply.raw.end();
-      }
-    }
   });
 
   if (fs.existsSync(webIndexFile)) {
@@ -1027,6 +910,18 @@ export function buildHttpServer() {
   return app;
 }
 
+async function listActiveProjects() {
+  const pageSize = 100;
+  const projects = [];
+  let cursor: string | undefined;
+  for (;;) {
+    const page = await webuiService.listProjects({ limit: pageSize, cursor });
+    projects.push(...page);
+    if (page.length < pageSize) return projects;
+    cursor = page.at(-1)?.id;
+  }
+}
+
 function notFound(code: string, message: string) {
   return {
     error: {
@@ -1041,10 +936,6 @@ function getErrorMessage(error: unknown): string {
     return "请求参数无效";
   }
   return error instanceof Error ? error.message : String(error);
-}
-
-function isAbortError(error: unknown): boolean {
-  return error instanceof Error && error.name === "AbortError";
 }
 
 function getCookieValue(request: FastifyRequest, name: string): string | null {
@@ -1082,13 +973,6 @@ function isViewerAllowedRequest(method: string, pathOnly: string): boolean {
       return false;
     }
 
-    if (/^\/api\/mcp\/sessions\/[^/]+\/clear$/.test(pathOnly)) {
-      return false;
-    }
-  }
-
-  if (method === "PUT" && pathOnly === "/api/settings/ai") {
-    return false;
   }
 
   return true;

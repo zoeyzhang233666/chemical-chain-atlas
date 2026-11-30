@@ -11,6 +11,7 @@ export interface SearchInput {
   subStrategy?: MultiSubStrategy;
   topK?: number;
   returnTrace?: boolean;
+  groundToTopics?: boolean;
   multi?: {
     entityTopK?: number;
     multiTopK?: number;
@@ -34,6 +35,9 @@ export interface SearchSection {
   content: string;
   rank: number;
   score: number;
+  eventTitle?: string;
+  eventSummary?: string;
+  matchedTopic?: string;
 }
 
 export interface SearchTrace {
@@ -115,8 +119,14 @@ export interface ProjectGraphEventRecord {
   documentId?: string | null;
   chunkId?: string | null;
   title: string;
+  category?: string | null;
   rank: number;
   entityIds: string[];
+}
+
+export interface ProjectGraphEventFilter {
+  mode: "include" | "exclude";
+  categories: string[];
 }
 
 export interface ProjectGraphRecord {
@@ -125,6 +135,8 @@ export interface ProjectGraphRecord {
   chunks: ProjectGraphChunkRecord[];
   entities: ProjectGraphEntityRecord[];
   events: ProjectGraphEventRecord[];
+  eventCategories?: Array<{ category: string; count: number }>;
+  eventPage?: { page: number; pageSize: number; total: number };
   edges: Array<{
     entityId: string;
     eventId: string;
@@ -155,6 +167,7 @@ export interface IngestDocumentInput {
   content: string;
   metadata?: Record<string, unknown>;
   extract?: boolean;
+  embed?: boolean;
   waitForCompletion?: boolean;
   chunking?: {
     mode?: ChunkingMode;
@@ -361,12 +374,14 @@ export interface AiProviderSettingsRecord {
   llmApiKey?: string | null;
   llmTimeoutMs: number;
   llmMaxRetries: number;
+  structuredOutputMode?: "auto" | "json_schema" | "json_object" | "prompt_only";
   metadata: Record<string, unknown>;
   createdAt: string;
   updatedAt: string;
 }
 
 export interface PublicAiProviderSettings {
+  hasWebSearchKey?: boolean;
   id: "global";
   embeddingBaseUrl: string;
   embeddingModel: string;
@@ -377,14 +392,13 @@ export interface PublicAiProviderSettings {
   hasLlmApiKey: boolean;
   llmTimeoutMs: number;
   llmMaxRetries: number;
+  structuredOutputMode?: "auto" | "json_schema" | "json_object" | "prompt_only";
   defaultSearchMode: SearchMode;
   defaultSearchTopK: number;
   defaultChunkingMode: ChunkingMode;
   chunkTokenLimit: number;
   chunkOverlapTokens: number;
   answerSystemPrompt: string;
-  mermaidTemplate: string;
-  mermaidPendingText: string;
   mcpSearchMode: SearchMode;
   graphDefaultLayoutStyle: string;
   welcomePromptTemplates: string[];

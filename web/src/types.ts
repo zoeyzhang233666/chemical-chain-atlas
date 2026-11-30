@@ -94,6 +94,7 @@ export interface EventDetailRecord {
 }
 
 export interface ChainAtlasEntityMatch {
+  groupKey?: string;
   term: string;
   id: string;
   name: string;
@@ -169,8 +170,14 @@ export interface ProjectGraphEventRecord {
   documentId?: string | null;
   chunkId?: string | null;
   title: string;
+  category?: string | null;
   rank: number;
   entityIds: string[];
+}
+
+export interface ProjectGraphEventFilter {
+  mode: "include" | "exclude";
+  categories: string[];
 }
 
 export interface ProjectGraphRecord {
@@ -179,6 +186,8 @@ export interface ProjectGraphRecord {
   chunks: ProjectGraphChunkRecord[];
   entities: ProjectGraphEntityRecord[];
   events: ProjectGraphEventRecord[];
+  eventCategories?: Array<{ category: string; count: number }>;
+  eventPage?: { page: number; pageSize: number; total: number };
   edges: Array<{
     entityId: string;
     eventId: string;
@@ -298,7 +307,19 @@ export interface McpSessionDetail {
   toolCalls: McpToolCallRecord[];
 }
 
+export type QuestionAnchor = { kind: "event" | "entity" | "chunk"; id: string };
+
+export type AnswerEvidence = {
+  version: 1;
+  projectId: string;
+  chunkIds: string[];
+  eventIds: string[];
+  entityIds: string[];
+  citations: Array<{ index: number; chunkId: string; eventIds: string[] }>;
+};
+
 export type McpStreamEvent =
+  | { type: "evidence"; evidence: AnswerEvidence }
   | { type: "stage"; label: string; detail?: string }
   | { type: "message"; message: McpMessageRecord }
   | { type: "assistant_delta"; delta: string }
@@ -309,6 +330,7 @@ export type McpStreamEvent =
   | { type: "error"; message: string };
 
 export interface PublicAiProviderSettings {
+  hasWebSearchKey?: boolean;
   id: "global";
   embeddingBaseUrl: string;
   embeddingModel: string;
@@ -319,14 +341,13 @@ export interface PublicAiProviderSettings {
   hasLlmApiKey: boolean;
   llmTimeoutMs: number;
   llmMaxRetries: number;
+  structuredOutputMode?: "auto" | "json_schema" | "json_object" | "prompt_only";
   defaultSearchMode: SearchMode;
   defaultSearchTopK: number;
   defaultChunkingMode: ChunkingMode;
   chunkTokenLimit: number;
   chunkOverlapTokens: number;
   answerSystemPrompt: string;
-  mermaidTemplate: string;
-  mermaidPendingText: string;
   mcpSearchMode: SearchMode;
   graphDefaultLayoutStyle: string;
   welcomePromptTemplates: string[];
@@ -335,11 +356,9 @@ export interface PublicAiProviderSettings {
 }
 
 export interface PublicMcpSettings {
-  toolTimeoutMs: number;
   clientConfigs: Array<{
     id: string;
     title: string;
-    description: string;
     config: Record<string, unknown>;
   }>;
   tools: Array<{
