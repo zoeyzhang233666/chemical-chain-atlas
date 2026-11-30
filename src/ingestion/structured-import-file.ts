@@ -2,6 +2,7 @@ import { createReadStream, createWriteStream } from "node:fs";
 import { mkdtemp, open, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createInterface } from "node:readline";
 import { Transform, type Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import streamJson from "stream-json";
@@ -86,7 +87,7 @@ export async function stageStructuredImportFile(stream: Readable, options: Impor
     }
     const transfer = pipeline(
       createReadStream(filePath, { start: prefix.equals(bom) ? bom.length : 0 }),
-      streamJson.parser(),
+      streamJson.parser({ streamKeys: false, streamStrings: false, streamNumbers: false }),
       pick.pick({ filter: "documents" }),
       entries
     );
@@ -95,11 +96,8 @@ export async function stageStructuredImportFile(stream: Readable, options: Impor
     let count = 0;
     try {
       for await (const entry of entries as AsyncIterable<{ key: number; value: unknown }>) {
-        const document = normalizeManualJsonDocument(entry.value, entry.key, options.fallbackTitle);
-        if (document) {
-          count++;
-          yield document;
-        }
+        count++;
+        yield normalizeManualJsonDocument(entry.value, entry.key, options.fallbackTitle);
       }
       await transfer;
     } finally {
@@ -109,5 +107,32 @@ export async function stageStructuredImportFile(stream: Readable, options: Impor
     if (!count) throw new Error("50 MiB 以上的 JSON 请使用包含 documents 数组的 SAG 项目导出格式");
   }
 
-  return { bytes, cleanup, readDocuments, streamed: bytes > MAX_STRUCTURED_TEXT_BYTES };
+  async function validateToSpool(onDocument: (document: ManualKnowledgeDocument) => void) {
+    const normalizedPath = join(directory, "validated.ndjson");
+    const spool = await open(normalizedPath, "ax", 0o600);
+    try {
+      for await (const document of readDocuments()) {
+        await spool.writeFile(JSON.stringify(document) + "\n");
+        onDocument(document);
+      }
+    } finally {
+      await spool.close();
+    }
+    await rm(filePath);
+    return async function* () {
+      const input = createReadStream(normalizedPath, { encoding: "utf8" });
+      const lines = createInterface({ input, crlfDelay: Infinity });
+      try {
+        for await (const line of lines) yield JSON.parse(line) as ManualKnowledgeDocument;
+      } finally {
+        input.destroy();
+        lines.close();
+      }
+    };
+  }
+
+  return {
+    bytes, cleanup, readDocuments,
+    validateToSpool: bytes > MAX_STRUCTURED_TEXT_BYTES ? validateToSpool : undefined
+  };
 }

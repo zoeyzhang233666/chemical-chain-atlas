@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Readable } from "node:stream";
+import { setImmediate } from "node:timers/promises";
 import { config } from "../config/env.js";
 import {
   archiveDocument,
@@ -27,6 +28,8 @@ import {
   listSources,
   matchChainAtlasEntities,
   getEntitiesKnowledgeBundle,
+  getAtlasEntityKnowledgeBundle,
+  getAtlasKnowledgeByNames,
   getChemicalKnowledgeBundle,
   restoreDocument,
   restoreSource,
@@ -42,7 +45,7 @@ import { MAX_STRUCTURED_TEXT_BYTES, stageStructuredImportFile } from "../ingesti
 import { logger } from "../observability/logger.js";
 import { ingestionService } from "./ingestion-service.js";
 import { manualIngestionService } from "./manual-ingestion-service.js";
-import type { ChunkingMode, IngestProgressStage, IngestProgressUpdate } from "../types.js";
+import type { ProjectGraphEventFilter, ChunkingMode, IngestProgressStage, IngestProgressUpdate } from "../types.js";
 
 const MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
 
@@ -77,15 +80,18 @@ interface StructuredImportJobInput {
   title: string;
   fileName: string;
   sourceId: string;
+  appendToDocumentId?: string;
   format: ManualImportFormat;
   importBytes: number;
-  streamed?: boolean;
   readDocuments: () => AsyncIterable<ManualKnowledgeDocument>;
+  validateToSpool?: (onDocument: (document: ManualKnowledgeDocument) => void) =>
+    Promise<() => AsyncIterable<ManualKnowledgeDocument>>;
   cleanup?: () => Promise<void>;
 }
 
 export class WebuiService {
   private readonly uploadJobs = new Map<string, UploadJobRecord>();
+  private structuredImportQueue = Promise.resolve();
 
   async listProjects(input: {
     limit?: number;
@@ -169,6 +175,7 @@ export class WebuiService {
     content: string;
     sourceId?: string;
     extract?: boolean;
+    embed?: boolean;
     chunking?: {
       mode?: ChunkingMode;
       maxTokens?: number;
@@ -196,6 +203,7 @@ export class WebuiService {
       title,
       content: input.content,
       extract: input.extract ?? true,
+      embed: input.embed,
       chunking: input.chunking,
       metadata: {
         fileName,
@@ -215,6 +223,7 @@ export class WebuiService {
 
   async importStructuredKnowledge(input: {
     sourceId: string;
+    appendToDocumentId?: string;
     title?: string;
     fileName?: string;
     format?: ManualImportFormat;
@@ -226,10 +235,12 @@ export class WebuiService {
       fileName: structuredImport.fileName,
       fallbackTitle: structuredImport.title
     });
+    requireSingleDocumentForAppend(input.appendToDocumentId, documents.length);
     const results = [];
     for (const document of documents) {
       results.push(await manualIngestionService.ingest({
         sourceId: structuredImport.sourceId,
+        appendToDocumentId: input.appendToDocumentId,
         document,
         fileName: structuredImport.fileName,
         format: structuredImport.format ?? "auto"
@@ -254,6 +265,7 @@ export class WebuiService {
 
   async createStructuredImportJob(input: {
     sourceId: string;
+    appendToDocumentId?: string;
     title?: string;
     fileName?: string;
     format?: ManualImportFormat;
@@ -262,6 +274,7 @@ export class WebuiService {
     const structuredImport = validateStructuredImportInput(input);
     return this.queueStructuredImport({
       ...structuredImport,
+      appendToDocumentId: input.appendToDocumentId,
       readDocuments: async function* () {
         yield* parseManualKnowledgeDocuments(structuredImport.content, {
           format: structuredImport.format,
@@ -274,6 +287,7 @@ export class WebuiService {
 
   async createStructuredImportFileJob(input: {
     sourceId: string;
+    appendToDocumentId?: string;
     title?: string;
     fileName: string;
     format: ManualImportFormat;
@@ -288,7 +302,8 @@ export class WebuiService {
     const staged = await stageStructuredImportFile(input.stream, { fileName, format: input.format, fallbackTitle: title });
     return this.queueStructuredImport({
       sourceId: input.sourceId, title, fileName, format: input.format, importBytes: staged.bytes,
-      streamed: staged.streamed, readDocuments: staged.readDocuments, cleanup: staged.cleanup
+      appendToDocumentId: input.appendToDocumentId, validateToSpool: staged.validateToSpool,
+      readDocuments: staged.readDocuments, cleanup: staged.cleanup
     }, tenantId);
   }
 
@@ -308,9 +323,10 @@ export class WebuiService {
       updatedAt: now
     };
     this.uploadJobs.set(job.id, job);
-    queueMicrotask(() => {
-      void this.runStructuredImportJob(job.id, structuredImport, tenantId);
-    });
+    this.structuredImportQueue = this.structuredImportQueue.then(async () => {
+      await setImmediate();
+      await this.runStructuredImportJob(job.id, structuredImport, tenantId);
+    }).catch((error) => logger.error({ error, jobId: job.id }, "structured import queue failed"));
     return job;
   }
 
@@ -320,6 +336,7 @@ export class WebuiService {
     content: string;
     sourceId?: string;
     extract?: boolean;
+    embed?: boolean;
     chunking?: {
       mode?: ChunkingMode;
       maxTokens?: number;
@@ -346,6 +363,7 @@ export class WebuiService {
       void this.runUploadJob(job.id, {
         ...upload,
         extract: input.extract,
+        embed: input.embed,
         chunking: input.chunking
       }, tenantId);
     });
@@ -371,16 +389,22 @@ export class WebuiService {
       const buffered: ManualKnowledgeDocument[] = [];
       let documentCount = 0;
       let totalChunks = 0;
-      for await (const document of input.readDocuments()) {
+      const countDocument = (document: ManualKnowledgeDocument) => {
         documentCount += 1;
         totalChunks += document.chunks.length;
-        if (!input.streamed) buffered.push(document);
         this.updateUploadJob(jobId, { message: `已校验 ${documentCount} 个文档 · ${totalChunks} 个切片` });
+      };
+      let documents: Iterable<ManualKnowledgeDocument> | AsyncIterable<ManualKnowledgeDocument> = buffered;
+      if (input.validateToSpool) {
+        documents = (await input.validateToSpool(countDocument))();
+      } else {
+        for await (const document of input.readDocuments()) {
+          countDocument(document);
+          buffered.push(document);
+        }
       }
       if (documentCount === 0) throw new Error("没有可导入的文档");
-
-      // Validate the entire file before writing and only keep one document in memory.
-      const documents = input.streamed ? input.readDocuments() : buffered;
+      requireSingleDocumentForAppend(input.appendToDocumentId, documentCount);
       this.updateUploadJob(jobId, {
         status: "RUNNING",
         stage: "PARSING",
@@ -395,6 +419,7 @@ export class WebuiService {
         const documentIndex = completedDocuments;
         const result = await manualIngestionService.ingest({
           sourceId: input.sourceId,
+          appendToDocumentId: input.appendToDocumentId,
           document,
           fileName: input.fileName,
           format: input.format
@@ -461,6 +486,7 @@ export class WebuiService {
     content: string;
     sourceId: string;
     extract?: boolean;
+    embed?: boolean;
     chunking?: {
       mode?: ChunkingMode;
       maxTokens?: number;
@@ -480,6 +506,7 @@ export class WebuiService {
         title: input.title,
         content: input.content,
         extract: input.extract ?? true,
+      embed: input.embed,
         chunking: input.chunking,
         metadata: {
           fileName: input.fileName,
@@ -538,7 +565,7 @@ export class WebuiService {
 
   async getProjectGraph(
     projectId: string,
-    input: { chunkIds?: string[]; eventIds?: string[]; entityIds?: string[]; entityName?: string; query?: string; limit?: number } = {},
+    input: { chunkIds?: string[]; eventIds?: string[]; entityIds?: string[]; entityName?: string; query?: string; eventCategory?: string; eventFilter?: ProjectGraphEventFilter; page?: number; limit?: number } = {},
     tenantId = config.DEFAULT_TENANT_ID
   ) {
     return getProjectGraph({ sourceId: projectId, tenantId, ...input });
@@ -546,14 +573,15 @@ export class WebuiService {
 
   async searchProjectGraphSuggestions(
     projectId: string,
-    input: { query: string; limit?: number },
+    input: { query: string; limit?: number; includeContent?: boolean },
     tenantId = config.DEFAULT_TENANT_ID
   ) {
     return searchProjectGraphSuggestions({
       sourceId: projectId,
       tenantId,
       query: input.query,
-      limit: input.limit
+      limit: input.limit,
+      includeContent: input.includeContent
     });
   }
 
@@ -721,12 +749,20 @@ export class WebuiService {
     return matchChainAtlasEntities({ ...input, tenantId });
   }
 
-  async getEntity(entityId: string, tenantId = config.DEFAULT_TENANT_ID) {
-    return getEntityDetail({ entityId, tenantId });
+  async getEntity(entityId: string, tenantId = config.DEFAULT_TENANT_ID, eventLimit?: number) {
+    return getEntityDetail({ entityId, tenantId, eventLimit });
   }
 
   async getEntitiesKnowledgeBundle(entityIds: string[], tenantId = config.DEFAULT_TENANT_ID) {
     return getEntitiesKnowledgeBundle({ entityIds, tenantId });
+  }
+
+  async getAtlasEntityKnowledgeBundle(entityId: string, tenantId = config.DEFAULT_TENANT_ID) {
+    return getAtlasEntityKnowledgeBundle({ entityId, tenantId });
+  }
+
+  async getAtlasKnowledgeByNames(input: { names: string[]; projectId?: string }, tenantId = config.DEFAULT_TENANT_ID) {
+    return getAtlasKnowledgeByNames({ ...input, tenantId });
   }
 
   async getChemicalKnowledgeBundle(
@@ -765,6 +801,12 @@ function validateStructuredImportInput(input: {
     content: input.content,
     importBytes
   };
+}
+
+function requireSingleDocumentForAppend(targetId: string | undefined, documentCount: number) {
+  if (targetId && documentCount !== 1) {
+    throw new Error("这个文件包含多个文档，请使用「新建文档」按来源分别导入");
+  }
 }
 
 function formatBytes(bytes: number) {

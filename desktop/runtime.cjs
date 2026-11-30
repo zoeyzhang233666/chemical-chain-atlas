@@ -16,13 +16,13 @@ function spawnLogged(file, args, cwd, env, logFile, ipc = false) {
   }
 }
 
-function availablePort() {
+function availablePort(port = 0) {
   return new Promise((resolve, reject) => {
     const server = createServer();
     server.once('error', reject);
-    server.listen(0, '127.0.0.1', () => {
-      const { port } = server.address();
-      server.close(error => error ? reject(error) : resolve(port));
+    server.listen(port, '127.0.0.1', () => {
+      const boundPort = server.address().port;
+      server.close(error => error ? reject(error) : resolve(boundPort));
     });
   });
 }
@@ -63,10 +63,11 @@ async function stopBackend(child) {
   }
 }
 
-async function startRuntime({ resources, profile, logs, smoke, log }) {
+async function startRuntime({ resources, profile, logs, smoke, mcpAutoLaunch, log, firstDatabasePort }) {
   const backend = path.join(resources, 'backend');
   const data = path.join(profile, 'postgres-data');
   const passwordFile = path.join(profile, 'postgres-password');
+  const descriptor = path.join(profile, 'mcp-runtime.json');
   const seed = path.join(profile, 'seed-complete');
   const pgLog = path.join(logs, 'postgres.log');
   const pgCtlLog = path.join(logs, 'postgres-control.log');
@@ -99,8 +100,18 @@ async function startRuntime({ resources, profile, logs, smoke, log }) {
   };
   const stopDatabase = () => pgCtl('stop', '-m', 'fast', '-w', '-t', '45');
 
-  let child, databaseStarted = false;
+  let child, databaseStarted = false, descriptorPublished = false;
   const stop = async () => {
+    try {
+      if (descriptorPublished) {
+        fs.rmSync(descriptor, { force: true });
+        descriptorPublished = false;
+      }
+    } finally {
+      await stopProcesses();
+    }
+  };
+  const stopProcesses = async () => {
     try {
       await stopBackend(child);
     } finally {
@@ -112,6 +123,7 @@ async function startRuntime({ resources, profile, logs, smoke, log }) {
   };
 
   try {
+    fs.rmSync(descriptor, { force: true });
     if (fs.existsSync(data) && !fs.existsSync(passwordFile)) throw new Error('Existing database password is missing');
     if (!fs.existsSync(passwordFile)) {
       fs.writeFileSync(passwordFile, randomBytes(32).toString('hex') + '\n', { flag: 'wx', mode: 0o600 });
@@ -136,14 +148,21 @@ async function startRuntime({ resources, profile, logs, smoke, log }) {
     }
     if (pgStatus()) await stopDatabase();
 
-    const pgPort = await availablePort();
-    const options = `-h 127.0.0.1 -p ${pgPort}${process.platform === 'win32' ? '' : ' -k ""'}`;
-    try {
-      await pgCtl('start', '-l', pgLog, '-o', options, '-w', '-t', '45');
-      databaseStarted = true;
-    } catch (error) {
-      databaseStarted = pgStatus();
-      throw error;
+    let pgPort;
+    for (let attempt = 1; attempt <= 3; attempt += 1) {
+      pgPort = attempt === 1 && firstDatabasePort ? firstDatabasePort : await availablePort();
+      const options = `-h 127.0.0.1 -p ${pgPort}${process.platform === 'win32' ? '' : ' -k ""'}`;
+      try {
+        await pgCtl('start', '-l', pgLog, '-o', options, '-w', '-t', '45');
+        databaseStarted = true;
+        break;
+      } catch (error) {
+        databaseStarted = pgStatus();
+        if (databaseStarted || attempt === 3) throw error;
+        const portInUse = await availablePort(pgPort).then(() => false, error => error.code === 'EADDRINUSE');
+        if (!portInUse) throw error;
+        log(`PostgreSQL loopback port ${pgPort} was occupied; retrying with another port`);
+      }
     }
 
     const token = randomBytes(32).toString('hex');
@@ -154,7 +173,9 @@ async function startRuntime({ resources, profile, logs, smoke, log }) {
       DATABASE_URL: `postgres://sag_desktop:${password}@127.0.0.1:${pgPort}/postgres`,
       AUTH_MODE: 'none',
       DEFAULT_TENANT_ID: 'default',
-      SAG_DESKTOP_ACCESS_TOKEN: token
+      SAG_DESKTOP_ACCESS_TOKEN: token,
+      SAG_DESKTOP_MCP_PROFILE: profile,
+      SAG_DESKTOP_MCP_AUTO_LAUNCH: mcpAutoLaunch ? '1' : ''
     };
     if (smoke) Object.assign(env, { EMBEDDING_API_KEY: '', LLM_API_KEY: '', RERANK_API_KEY: '' });
     const runNode = script => run(process.execPath, [path.join(backend, script)], env, apiLog);
@@ -166,7 +187,16 @@ async function startRuntime({ resources, profile, logs, smoke, log }) {
     child = spawnLogged(process.execPath, [path.join(backend, 'desktop-backend.mjs')], backend, env, apiLog, true);
     child.on('error', log);
     const port = await waitForBackend(child, apiLog);
-    return { origin: `http://127.0.0.1:${port}`, token, stop };
+    const origin = `http://127.0.0.1:${port}`;
+    const descriptorTemp = `${descriptor}.${process.pid}.tmp`;
+    try {
+      fs.writeFileSync(descriptorTemp, JSON.stringify({ origin, token }), { mode: 0o600, flag: 'wx' });
+      fs.renameSync(descriptorTemp, descriptor);
+      descriptorPublished = true;
+    } finally {
+      fs.rmSync(descriptorTemp, { force: true });
+    }
+    return { origin, token, stop };
   } catch (error) {
     await stop().catch(log);
     throw error;

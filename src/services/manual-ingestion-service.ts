@@ -1,315 +1,217 @@
 import { randomUUID } from "node:crypto";
-import { embeddingClient, type EmbeddingClient } from "../ai/embedding-client.js";
+import { setImmediate } from "node:timers/promises";
+import type { PoolClient } from "pg";
 import { config } from "../config/env.js";
 import { pool } from "../db/pool.js";
-import { createSource, deleteDocument, lockProjectGraph, upsertEntity } from "../db/repositories.js";
-import { toVectorLiteral } from "../db/vector.js";
-import { estimateTokens } from "../ingestion/chunking/markdown.js";
-import type { ManualKnowledgeDocument } from "../ingestion/manual-import.js";
+import { deleteDocument, getSource, lockProjectGraph, normalizeEntityName } from "../db/repositories.js";
+import type { ManualKnowledgeDocument, ManualKnowledgeEntity, ManualKnowledgeEvent } from "../ingestion/manual-import.js";
 import { logger } from "../observability/logger.js";
 import type { IngestDocumentResult, IngestProgressUpdate } from "../types.js";
 
-const DEFAULT_CHUNK_BATCH_SIZE = 25;
-const DEFAULT_EMBEDDING_BATCH_SIZE = 64;
+const DEFAULT_CHUNK_BATCH_SIZE = 48;
 const MAX_CHUNK_BATCH_SIZE = 200;
-const MAX_EMBEDDING_BATCH_SIZE = 256;
 
 type ManualIngestProgress = (update: IngestProgressUpdate) => void;
-
-type PreparedManualItem = {
+type PreparedEvent = Omit<ManualKnowledgeEvent, "entities"> & {
+  id: string;
   rank: number;
-  section: {
-    id: string;
-    heading: string;
-    content: string;
-    rawContent: string;
-    tokenCount: number;
-  };
-  chunk: {
-    id: string;
-    heading: string;
-    content: string;
-    rawContent: string;
-    embedding: number[];
-  };
-  event: {
-    id: string;
-    title: string;
-    summary: string;
-    content: string;
-    category?: string;
-    keywords: string[];
-    titleEmbedding: number[];
-    contentEmbedding: number[];
-    entities: Array<{
-      type: string;
-      name: string;
-      description: string;
-      relation?: string;
-      entityEmbedding: number[];
-      relationEmbedding: number[];
-    }>;
-  };
+  chunk_id: string | null;
+  section_id: string | null;
+  chunk_key: string | null;
+  entities: ManualKnowledgeEntity[];
 };
 
-export class ManualIngestionService {
-  constructor(private readonly embeddings: EmbeddingClient = embeddingClient) {}
+type PreparedChunk = {
+  id: string;
+  section_id: string;
+  key: string;
+  rank: number;
+  order_index: number;
+  heading: string;
+  content: string;
+};
 
+type ImportEntity = {
+  id: string;
+  type: string;
+  name: string;
+  normalized_name: string;
+  legacy_name: string;
+  description: string;
+};
+
+type OrderOffsets = { chunkRank: number; eventRank: number; sectionOrder: number };
+type PreparedRelation = { id: string; event_id: string; entity_id: string; description: string };
+
+export class ManualIngestionService {
   async ingest(
     input: {
       sourceId: string;
       document: ManualKnowledgeDocument;
       fileName?: string;
       format: string;
+      appendToDocumentId?: string;
     },
     tenantId = config.DEFAULT_TENANT_ID,
     onProgress?: ManualIngestProgress
   ): Promise<IngestDocumentResult> {
     const traceId = randomUUID();
-    const taskId = randomUUID();
-    const documentId = randomUUID();
-    const chunks = input.document.chunks;
-    const totalChunks = chunks.length;
+    const documentId = input.appendToDocumentId ?? randomUUID();
+    const { document, sourceId } = input;
+    const source = await getSource(sourceId, tenantId);
+    if (!source || source.archivedAt) throw new Error("导入数据必须先选择未归档项目");
+
+    const orphans = document.eventsWithoutChunk ?? [];
+    const totalChunks = document.chunks.length;
+    const totalItems = totalChunks + orphans.length;
     let insertedChunks = 0;
+    let insertedEvents = 0;
     let documentCreated = false;
 
-    const report = (update: IngestProgressUpdate) => {
-      onProgress?.({
-        totalChunks,
-        currentChunk: insertedChunks,
-        chunkCount: insertedChunks,
-        eventCount: insertedChunks,
-        ...update
-      });
-    };
-
+    const report = (update: IngestProgressUpdate) => onProgress?.({
+      totalChunks,
+      currentChunk: insertedChunks,
+      chunkCount: insertedChunks,
+      eventCount: insertedEvents,
+      ...update
+    });
     report({
       stage: "PARSING",
-      message: `准备导入「${input.document.title}」：${totalChunks} 个切片`,
+      message: `准备导入「${document.title}」`,
       progress: 2
     });
 
-    const source = await createSource({
-      id: input.sourceId,
-      tenantId,
-      name: input.document.title,
-      description: "Created by manual structured import",
-      metadata: {
-        traceId,
-        importedVia: "manual-structured"
-      }
-    });
+    const documentContent = document.content
+      ?? document.chunks.map((chunk) => `## ${chunk.heading}\n\n${chunk.content}`).join("\n\n");
+    const configuredBatchSize = Number(process.env.STRUCTURED_IMPORT_CHUNK_BATCH_SIZE);
+    const batchSize = Number.isFinite(configuredBatchSize) && configuredBatchSize >= 1
+      ? Math.min(Math.floor(configuredBatchSize), MAX_CHUNK_BATCH_SIZE)
+      : DEFAULT_CHUNK_BATCH_SIZE;
 
-    const documentContent = input.document.chunks
-      .map((chunk) => `## ${chunk.heading}\n\n${chunk.content}`)
-      .join("\n\n");
+    async function transaction<T>(write: (client: PoolClient) => Promise<T>): Promise<T> {
+      const client = await pool.connect();
+      try {
+        await client.query("begin");
+        await lockProjectGraph(client, sourceId);
+        const result = await write(client);
+        await client.query("commit");
+        return result;
+      } catch (error) {
+        await client.query("rollback");
+        throw error;
+      } finally {
+        client.release();
+      }
+    }
+
+    async function writeDocument(offsets: OrderOffsets, appendClient?: PoolClient) {
+      let eventRank = offsets.eventRank;
+      const prepareEvent = (
+        event: ManualKnowledgeEvent,
+        chunk: PreparedChunk | null
+      ): PreparedEvent => ({
+        ...event,
+        id: randomUUID(),
+        rank: eventRank++,
+        chunk_id: chunk?.id ?? null,
+        section_id: chunk?.section_id ?? null,
+        chunk_key: chunk?.key ?? null
+      });
+
+      async function writeBatch(chunks: PreparedChunk[], events: PreparedEvent[], processed: number) {
+        const write = (client: PoolClient) => writeManualBatch(client, sourceId, documentId, chunks, events);
+        if (appendClient) await write(appendClient);
+        else await transaction(write);
+        insertedChunks += chunks.length;
+        insertedEvents += events.length;
+        report({
+          stage: "WRITING_GRAPH",
+          message: `已写入 ${insertedChunks}/${totalChunks} 个切片 · ${insertedEvents} 条事件`,
+          progress: 10 + Math.min(1, processed / Math.max(1, totalItems)) * 89
+        });
+        await setImmediate();
+      }
+
+      for (let offset = 0; offset < totalChunks; offset += batchSize) {
+        const chunks: PreparedChunk[] = [];
+        const events: PreparedEvent[] = [];
+        for (const [index, entry] of document.chunks.slice(offset, offset + batchSize).entries()) {
+          const chunk = {
+            id: randomUUID(),
+            section_id: randomUUID(),
+            key: entry.key,
+            rank: offsets.chunkRank + offset + index,
+            order_index: offsets.sectionOrder + (offset + index) * 1000,
+            heading: entry.heading,
+            content: entry.content
+          };
+          chunks.push(chunk);
+          for (const event of entry.events) events.push(prepareEvent(event, chunk));
+        }
+        await writeBatch(chunks, events, offset + chunks.length);
+      }
+      for (let offset = 0; offset < orphans.length; offset += batchSize) {
+        const events = orphans.slice(offset, offset + batchSize).map((event) => prepareEvent(event, null));
+        await writeBatch([], events, totalChunks + offset + events.length);
+      }
+    }
 
     try {
-      await pool.query(
-        `
+      if (input.appendToDocumentId) {
+        await transaction(async (client) => {
+          const target = await client.query(
+            `select id from documents where id = $1 and source_id = $2
+              and archived_at is null and status <> 'PROCESSING' for no key update`,
+            [documentId, sourceId]
+          );
+          if (!target.rows.length) throw new Error("追加目标必须是当前项目中未归档且已处理的文档");
+          const { rows: [offsets] } = await client.query<OrderOffsets>(`
+            select
+              coalesce((select max(rank) + 1 from source_chunks where document_id = $1), 0) as "chunkRank",
+              coalesce((select max(rank) + 1 from events where document_id = $1), 0) as "eventRank",
+              coalesce((select max(order_index) + 1000 from document_sections where document_id = $1), 0) as "sectionOrder"
+          `, [documentId]);
+          await writeDocument(offsets, client);
+          await client.query(`
+            update documents
+            set content = concat_ws(E'\\n\\n', nullif(content, ''), nullif($2::text, '')), updated_at = now()
+            where id = $1
+          `, [documentId, documentContent]);
+        });
+      } else {
+        await pool.query(`
           insert into documents (
             id, source_id, title, content, status, parse_status,
-            source_name, source_type, source_date, source_author, source_url,
-            metadata
+            source_name, source_type, source_date, source_author, source_url, metadata
           )
           values ($1, $2, $3, $4, 'PROCESSING', 'PROCESSING', $5, $6, $7, $8, $9, $10::jsonb)
-        `,
-        [
+        `, [
           documentId,
-          source.id,
-          input.document.title,
+          sourceId,
+          document.title,
           documentContent,
-          input.document.source?.name ?? null,
-          input.document.source?.type ?? null,
-          input.document.source?.date ?? null,
-          input.document.source?.author ?? null,
-          input.document.source?.url ?? null,
-          JSON.stringify({
-            traceId,
-            fileName: input.fileName ?? null,
-            importedVia: "manual-structured",
-            importFormat: input.format,
-            embeddingMode: "configured-client",
-            source: input.document.source ?? null
-          })
-        ]
-      );
-      documentCreated = true;
-
-      if (totalChunks === 0) {
-        throw new Error("导入文档没有可写入的切片");
-      }
-
-      const chunkBatchSize = readPositiveIntEnv(
-        "STRUCTURED_IMPORT_CHUNK_BATCH_SIZE",
-        DEFAULT_CHUNK_BATCH_SIZE,
-        MAX_CHUNK_BATCH_SIZE
-      );
-      const embeddingBatchSize = readPositiveIntEnv(
-        "STRUCTURED_IMPORT_EMBEDDING_BATCH_SIZE",
-        DEFAULT_EMBEDDING_BATCH_SIZE,
-        MAX_EMBEDDING_BATCH_SIZE
-      );
-
-      for (let offset = 0; offset < chunks.length; offset += chunkBatchSize) {
-        const batch = chunks.slice(offset, offset + chunkBatchSize);
-        const batchStartRank = offset;
-        const batchEndRank = offset + batch.length;
-        const chunkProgressBase = progressForOffset(offset, totalChunks, 10, 75);
-
-        report({
-          stage: "EMBEDDING_CHUNKS",
-          message: `正在分批生成切片向量：${offset + 1}-${batchEndRank}/${totalChunks}`,
-          progress: chunkProgressBase,
-          currentChunk: offset,
-          totalChunks
-        });
-
-        const chunkEmbeddings = await this.embedInBatches(
-          batch.map((item) => `${item.heading}\n${item.content}`),
-          embeddingBatchSize,
-          (done, total) => report({
-            stage: "EMBEDDING_CHUNKS",
-            message: `正在分批生成切片向量：${offset + done}/${totalChunks}`,
-            progress: chunkProgressBase + (done / Math.max(total, 1)) * 6,
-            currentChunk: offset,
-            totalChunks
-          })
-        );
-
-        report({
-          stage: "EMBEDDING_EVENTS",
-          message: `正在分批生成事件向量：${offset + 1}-${batchEndRank}/${totalChunks}`,
-          progress: progressForOffset(offset, totalChunks, 76, 86),
-          currentChunk: offset,
-          totalChunks
-        });
-
-        const titleEmbeddings = await this.embedInBatches(
-          batch.map((item) => item.event.title),
-          embeddingBatchSize
-        );
-        const contentEmbeddings = await this.embedInBatches(
-          batch.map((item) => `${item.event.title}\n\n${item.event.content}`),
-          embeddingBatchSize
-        );
-
-        const entityNameTexts: string[] = [];
-        const relationTexts: string[] = [];
-        for (const item of batch) {
-          for (const entity of item.event.entities) {
-            entityNameTexts.push(entity.name);
-            relationTexts.push(entity.relation || entity.description || `${item.event.title} ${entity.name}`);
-          }
-        }
-
-        const entityNameEmbeddings = await this.embedInBatches(
-          entityNameTexts,
-          embeddingBatchSize,
-          (done, total) => report({
-            stage: "EMBEDDING_EVENTS",
-            message: `正在分批生成实体向量：本批 ${done}/${total}，切片 ${offset + 1}-${batchEndRank}/${totalChunks}`,
-            progress: progressForOffset(offset, totalChunks, 86, 93),
-            currentChunk: offset,
-            totalChunks
-          })
-        );
-        const relationEmbeddings = await this.embedInBatches(relationTexts, embeddingBatchSize);
-
-        let entityCursor = 0;
-        const prepared = batch.map((item, indexInBatch): PreparedManualItem => {
-          const rank = batchStartRank + indexInBatch;
-          const sectionId = randomUUID();
-          const chunkId = randomUUID();
-          const eventId = randomUUID();
-          return {
-            rank,
-            section: {
-              id: sectionId,
-              heading: item.heading,
-              content: item.content,
-              rawContent: item.content,
-              tokenCount: estimateTokens(item.content)
-            },
-            chunk: {
-              id: chunkId,
-              heading: item.heading,
-              content: item.content,
-              rawContent: item.content,
-              embedding: chunkEmbeddings[indexInBatch]
-            },
-            event: {
-              id: eventId,
-              ...item.event,
-              titleEmbedding: titleEmbeddings[indexInBatch],
-              contentEmbedding: contentEmbeddings[indexInBatch],
-              entities: item.event.entities.map((entity) => {
-                const embeddingIndex = entityCursor;
-                entityCursor += 1;
-                return {
-                  ...entity,
-                  entityEmbedding: entityNameEmbeddings[embeddingIndex],
-                  relationEmbedding: relationEmbeddings[embeddingIndex]
-                };
-              })
-            }
-          };
-        });
-
-        report({
-          stage: "WRITING_GRAPH",
-          message: `正在写入数据库：${offset + 1}-${batchEndRank}/${totalChunks}`,
-          progress: progressForOffset(offset, totalChunks, 93, 99),
-          currentChunk: offset,
-          totalChunks
-        });
-
-        await this.writePreparedItems({
-          sourceId: source.id,
-          documentId,
-          items: prepared,
-          originalChunks: chunks
-        });
-
-        insertedChunks = batchEndRank;
-        report({
-          stage: "WRITING_GRAPH",
-          message: `已写入 ${insertedChunks}/${totalChunks} 个切片`,
-          progress: progressForOffset(insertedChunks, totalChunks, 93, 99),
-          currentChunk: insertedChunks,
-          totalChunks,
-          chunkCount: insertedChunks,
-          eventCount: insertedChunks
-        });
-      }
-
-      await pool.query(
-        `
-          update documents
-          set status = 'COMPLETED', parse_status = 'COMPLETED', updated_at = now()
+          document.source?.name ?? null,
+          document.source?.type ?? null,
+          document.source?.date ?? null,
+          document.source?.author ?? null,
+          document.source?.url ?? null,
+          { traceId, fileName: input.fileName ?? null, importedVia: "manual-structured", importFormat: input.format,
+            embeddingMode: "disabled", source: document.source ?? null }
+        ]);
+        documentCreated = true;
+        await writeDocument({ chunkRank: 0, eventRank: 0, sectionOrder: 0 });
+        await pool.query(`
+          update documents set status = 'COMPLETED', parse_status = 'COMPLETED', updated_at = now()
           where id = $1
-        `,
-        [documentId]
-      );
+        `, [documentId]);
+      }
 
       report({
         stage: "COMPLETED",
-        message: `导入完成：${totalChunks} 个切片，${totalChunks} 个事件`,
-        progress: 100,
-        currentChunk: totalChunks,
-        totalChunks,
-        chunkCount: totalChunks,
-        eventCount: totalChunks
+        message: `导入完成：${insertedChunks} 个切片，${insertedEvents} 条事件`,
+        progress: 100
       });
-
-      return {
-        sourceId: source.id,
-        documentId,
-        chunkCount: totalChunks,
-        eventCount: totalChunks,
-        taskId,
-        traceId
-      };
+      return { sourceId, documentId, chunkCount: insertedChunks, eventCount: insertedEvents, taskId: randomUUID(), traceId };
     } catch (error) {
       if (documentCreated) {
         try {
@@ -321,170 +223,172 @@ export class ManualIngestionService {
       throw error;
     }
   }
+}
 
-  private async embedInBatches(
-    texts: string[],
-    batchSize: number,
-    onBatchProgress?: (done: number, total: number) => void
-  ): Promise<number[][]> {
-    if (texts.length === 0) {
-      return [];
-    }
-    const result: number[][] = [];
-    for (let offset = 0; offset < texts.length; offset += batchSize) {
-      const batch = texts.slice(offset, offset + batchSize);
-      const embeddings = await this.embeddings.batchGenerate(batch);
-      result.push(...embeddings);
-      onBatchProgress?.(Math.min(offset + batch.length, texts.length), texts.length);
-      await yieldToEventLoop();
-    }
-    return result;
+async function writeManualBatch(
+  client: PoolClient,
+  sourceId: string,
+  documentId: string,
+  chunks: PreparedChunk[],
+  events: PreparedEvent[]
+) {
+  if (chunks.length > 0) {
+    const rows = JSON.stringify(chunks);
+    await client.query(`
+      insert into document_sections (id, document_id, order_index, type, heading, content, raw_content, metadata)
+      select section_id, $1, order_index, 'TEXT', heading, content, content, '{"importedVia":"manual-structured"}'::jsonb
+      from jsonb_to_recordset($2::jsonb) as item(section_id uuid, order_index int, heading text, content text)
+    `, [documentId, rows]);
+    await client.query(`
+      insert into source_chunks (id, source_id, document_id, source_type, external_source_id,
+        heading, content, raw_content, rank, "references", metadata)
+      select id, $1, $2, 'ARTICLE', $2::uuid::text, heading, content, content, rank, array[section_id],
+        jsonb_build_object('importedVia', 'manual-structured', 'embeddingMode', 'disabled', 'manualChunkKey', key)
+      from jsonb_to_recordset($3::jsonb) as item(id uuid, section_id uuid, key text, rank int, heading text, content text)
+    `, [sourceId, documentId, rows]);
   }
 
-  private async writePreparedItems(input: {
-    sourceId: string;
-    documentId: string;
-    items: PreparedManualItem[];
-    originalChunks: ManualKnowledgeDocument["chunks"];
-  }) {
-    const client = await pool.connect();
-    try {
-      await client.query("begin");
-      await lockProjectGraph(client, input.sourceId);
-      for (const item of input.items) {
-        await client.query(
-          `
-            insert into document_sections (
-              id, document_id, order_index, render_group_index, type, heading, content,
-              raw_content, metadata, token_count
-            )
-            values ($1, $2, $3, 0, 'TEXT', $4, $5, $6, $7::jsonb, $8)
-          `,
-          [
-            item.section.id,
-            input.documentId,
-            item.rank * 1000,
-            item.section.heading,
-            item.section.content,
-            item.section.rawContent,
-            JSON.stringify({ importedVia: "manual-structured" }),
-            item.section.tokenCount
-          ]
-        );
-        await client.query(
-          `
-            insert into source_chunks (
-              id, source_id, document_id, source_type, external_source_id, heading, content,
-              raw_content, rank, "references", metadata, embedding
-            )
-            values ($1, $2, $3, 'ARTICLE', $3::uuid::text, $4, $5, $6, $7, $8::uuid[], $9::jsonb, $10::vector)
-          `,
-          [
-            item.chunk.id,
-            input.sourceId,
-            input.documentId,
-            item.chunk.heading,
-            item.chunk.content,
-            item.chunk.rawContent,
-            item.rank,
-            [item.section.id],
-            JSON.stringify({
-              importedVia: "manual-structured",
-              embeddingMode: "configured-client",
-              manualChunkKey: input.originalChunks[item.rank]?.key ?? String(item.rank + 1)
-            }),
-            toVectorLiteral(item.chunk.embedding)
-          ]
-        );
-        await client.query(
-          `
-            insert into events (
-              id, source_id, document_id, chunk_id, source_type, external_source_id,
-              level, rank, title, summary, content, category, keywords, priority, status,
-              "references", metadata, title_embedding, content_embedding
-            )
-            values (
-              $1, $2, $3, $4, 'ARTICLE', $3::uuid::text,
-              0, $5, $6, $7, $8, $9, $10::text[], 'UNKNOWN', 'COMPLETED',
-              $11::uuid[], $12::jsonb, $13::vector, $14::vector
-            )
-          `,
-          [
-            item.event.id,
-            input.sourceId,
-            input.documentId,
-            item.chunk.id,
-            item.rank,
-            item.event.title,
-            item.event.summary,
-            item.event.content,
-            item.event.category ?? null,
-            item.event.keywords,
-            [item.section.id],
-            JSON.stringify({
-              importedVia: "manual-structured",
-              manualChunkKey: input.originalChunks[item.rank]?.key ?? String(item.rank + 1)
-            }),
-            toVectorLiteral(item.event.titleEmbedding),
-            toVectorLiteral(item.event.contentEmbedding)
-          ]
-        );
+  if (events.length === 0) return;
+  const eventRows = events.map(({ id, chunk_id, section_id, rank, chunk_key, title, summary, content, category, keywords }) =>
+    ({ id, chunk_id, section_id, rank, chunk_key, title, summary, content, category, keywords }));
+  await client.query(`
+    insert into events (id, source_id, document_id, chunk_id, source_type, external_source_id,
+      rank, title, summary, content, category, keywords, priority, status, "references", metadata)
+    select id, $1, $2, chunk_id, 'ARTICLE', $2::uuid::text, rank, title, summary, content, category, keywords,
+      'UNKNOWN', 'COMPLETED', case when section_id is null then '{}'::uuid[] else array[section_id] end,
+      jsonb_strip_nulls(jsonb_build_object('importedVia', 'manual-structured', 'manualChunkKey', chunk_key))
+    from jsonb_to_recordset($3::jsonb) as item(id uuid, chunk_id uuid, section_id uuid, rank int,
+      chunk_key text, title text, summary text, content text, category text, keywords text[])
+  `, [sourceId, documentId, JSON.stringify(eventRows)]);
 
-        for (const entity of item.event.entities) {
-          const saved = await upsertEntity({
-            sourceId: input.sourceId,
-            type: entity.type,
-            name: entity.name,
-            description: entity.description,
-            embedding: entity.entityEmbedding
-          }, client);
-          await client.query(
-            `
-              insert into event_entities (id, event_id, entity_id, weight, description, embedding, metadata)
-              values ($1, $2, $3, 1.0, $4, $5::vector, $6::jsonb)
-              on conflict (event_id, entity_id) do update set
-                description = excluded.description,
-                embedding = excluded.embedding,
-                metadata = event_entities.metadata || excluded.metadata
-            `,
-            [
-              randomUUID(),
-              item.event.id,
-              saved.id,
-              entity.relation || entity.description,
-              toVectorLiteral(entity.relationEmbedding),
-              JSON.stringify({ importedVia: "manual-structured" })
-            ]
-          );
-        }
+  const entities = new Map<string, ImportEntity>();
+  const links: PreparedRelation[] = [];
+  for (const event of events) {
+    for (const entity of event.entities) {
+      const type = entity.type.normalize("NFKC").trim().toLowerCase();
+      const name = entity.name.trim();
+      const normalized = normalizeEntityName(name);
+      const key = JSON.stringify([type, normalized]);
+      let entry = entities.get(key);
+      if (!entry) {
+        entry = { id: randomUUID(), type, name, normalized_name: normalized, legacy_name: name.toLowerCase(), description: entity.description };
+        entities.set(key, entry);
+      } else {
+        if (name.length > entry.name.length) entry.name = name;
+        entry.description ||= entity.description;
       }
-      await client.query("commit");
-    } catch (error) {
-      await client.query("rollback");
-      throw error;
-    } finally {
-      client.release();
+      links.push({
+        id: randomUUID(), event_id: event.id, entity_id: entry.id, description: entity.relation || entity.description
+      });
     }
   }
+  if (!links.length) return;
+  const savedIds = await saveManualEntities(client, sourceId, [...entities.values()]);
+  const resolvedLinks = new Map<string, PreparedRelation>();
+  for (const link of links) {
+    const entityId = savedIds.get(link.entity_id);
+    if (!entityId) throw new Error("结构化导入未能解析实体关联");
+    resolvedLinks.set(`${link.event_id}:${entityId}`, { ...link, entity_id: entityId });
+  }
+
+  await client.query(`
+    insert into event_entities (id, event_id, entity_id, weight, description, metadata)
+    select id, event_id, entity_id, 1.0, description, '{"importedVia":"manual-structured"}'::jsonb
+    from jsonb_to_recordset($1::jsonb) as item(id uuid, event_id uuid, entity_id uuid, description text)
+    on conflict (event_id, entity_id) do update set
+      description = excluded.description,
+      metadata = event_entities.metadata || excluded.metadata
+  `, [JSON.stringify([...resolvedLinks.values()])]);
+}
+
+async function saveManualEntities(client: PoolClient, sourceId: string, entries: ImportEntity[]) {
+  const incomingRows = JSON.stringify(entries);
+  const { rows: candidates } = await client.query<{
+    input_id: string; id: string; name: string; normalized_name: string;
+  }>(`
+    select incoming.id as input_id, coalesce(exact.id, candidate.id) as id,
+      coalesce(exact.name, candidate.name) as name,
+      coalesce(exact.normalized_name, candidate.normalized_name) as normalized_name
+    from jsonb_to_recordset($2::jsonb) as incoming(id uuid, type text, normalized_name text, legacy_name text)
+    left join entities exact
+      on exact.source_id = $1 and exact.type = incoming.type and exact.normalized_name = incoming.normalized_name
+    left join lateral (
+      select existing.id, existing.name, existing.normalized_name
+      from entities existing
+      where exact.id is null and existing.source_id = $1 and lower(existing.type) = incoming.type
+        and (existing.normalized_name in (incoming.normalized_name, incoming.legacy_name)
+          or existing.normalized_name % incoming.legacy_name or lower(existing.name) = incoming.legacy_name)
+      order by (existing.normalized_name = incoming.normalized_name) desc,
+        similarity(existing.normalized_name, incoming.legacy_name) desc, existing.created_at
+      limit 20
+    ) candidate on true
+    where exact.id is not null or candidate.id is not null
+  `, [sourceId, incomingRows]);
+
+  const byInputId = new Map(entries.map((entry) => [entry.id, entry]));
+  const savedIds = new Map<string, string>();
+  for (const candidate of candidates) {
+    const normalized = byInputId.get(candidate.input_id)?.normalized_name;
+    if (!savedIds.has(candidate.input_id) && (normalizeEntityName(candidate.name) === normalized
+        || normalizeEntityName(candidate.normalized_name) === normalized)) {
+      savedIds.set(candidate.input_id, candidate.id);
+    }
+  }
+
+  const updates = new Map<string, { id: string; name: string; description: string }>();
+  const created: ImportEntity[] = [];
+  for (const entry of entries) {
+    const id = savedIds.get(entry.id);
+    if (!id) {
+      created.push({ ...entry, name: entry.name.normalize("NFKC") });
+      continue;
+    }
+    const existing = updates.get(id);
+    if (existing) {
+      if (entry.name.length > existing.name.length) existing.name = entry.name;
+      existing.description ||= entry.description;
+    } else {
+      updates.set(id, { id, name: entry.name, description: entry.description });
+    }
+  }
+
+  if (updates.size > 0) {
+    await client.query(`
+      update entities as stored
+      set name = case when length(stored.name) >= length(incoming.name) then stored.name else incoming.name end,
+        description = coalesce(nullif(stored.description, ''), incoming.description), updated_at = now()
+      from jsonb_to_recordset($1::jsonb) as incoming(id uuid, name text, description text)
+      where stored.id = incoming.id and (length(stored.name) < length(incoming.name)
+        or (coalesce(stored.description, '') = '' and incoming.description <> ''))
+    `, [JSON.stringify([...updates.values()])]);
+  }
+
+  if (created.length > 0) {
+    const { rows } = await client.query<{ id: string; type: string; normalized_name: string }>(`
+      with default_type as (
+        select id from entity_types where is_active = true
+        order by (type = 'subject') desc, is_default desc limit 1
+      ), active_types as (
+        select distinct on (type) id, type from entity_types where is_active = true
+        order by type, is_default desc
+      )
+      insert into entities (id, source_id, entity_type_id, type, name, normalized_name, description)
+      select incoming.id, $1, coalesce(active_types.id, (select id from default_type)),
+        incoming.type, incoming.name, incoming.normalized_name, incoming.description
+      from jsonb_to_recordset($2::jsonb) as incoming(id uuid, type text, name text, normalized_name text, description text)
+      left join active_types on active_types.type = incoming.type
+      on conflict (source_id, type, normalized_name) do update set
+        name = case when length(entities.name) >= length(excluded.name) then entities.name else excluded.name end,
+        description = coalesce(nullif(entities.description, ''), excluded.description), updated_at = now()
+      returning id, type, normalized_name
+    `, [sourceId, JSON.stringify(created)]);
+    const stored = new Map(rows.map((row) => [JSON.stringify([row.type, row.normalized_name]), row.id]));
+    for (const entry of created) {
+      const id = stored.get(JSON.stringify([entry.type, entry.normalized_name]));
+      if (id) savedIds.set(entry.id, id);
+    }
+  }
+  return savedIds;
 }
 
 export const manualIngestionService = new ManualIngestionService();
-
-function readPositiveIntEnv(name: string, fallback: number, max: number) {
-  const value = Number(process.env[name]);
-  if (!Number.isFinite(value) || value <= 0) {
-    return fallback;
-  }
-  return Math.min(Math.max(Math.floor(value), 1), max);
-}
-
-function progressForOffset(offset: number, total: number, start: number, end: number) {
-  if (total <= 0) {
-    return end;
-  }
-  return start + (Math.min(Math.max(offset, 0), total) / total) * (end - start);
-}
-
-function yieldToEventLoop() {
-  return new Promise<void>((resolve) => setTimeout(resolve, 0));
-}

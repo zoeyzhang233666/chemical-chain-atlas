@@ -34,7 +34,7 @@ module.exports = {
   npmRebuild: false,
   afterPack,
   directories: { output: 'release' },
-  files: ['main.cjs', 'runtime.cjs', 'smoke.cjs', 'package.json'],
+  files: ['main.cjs', 'preload.cjs', 'runtime.cjs', 'smoke.cjs', 'package.json'],
   extraResources: [
     { from: 'build/resources/backend', to: 'backend', filter: ['**/*', '!node_modules/**'] },
     { from: 'build/resources/postgres', to: 'postgres' },

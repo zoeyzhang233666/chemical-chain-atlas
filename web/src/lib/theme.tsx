@@ -35,7 +35,8 @@ export type ThemePreset = {
   dark: ThemeColors;
 };
 
-const STORAGE_KEY = "sag:theme:v2";
+const STORAGE_KEY = "sag:theme:v3";
+const LEGACY_STORAGE_KEY = "sag:theme:v2";
 
 const DEFAULT_LIGHT: ThemeColors = {
   background: "#f5f6f8",
@@ -120,7 +121,7 @@ export const THEME_PRESETS: ThemePreset[] = [
   }
 ];
 
-const DEFAULT_STATE: ThemeState = { mode: "auto", light: { ...DEFAULT_LIGHT }, dark: { ...DEFAULT_DARK } };
+const DEFAULT_STATE: ThemeState = { mode: "dark", light: { ...DEFAULT_LIGHT }, dark: { ...DEFAULT_DARK } };
 
 let state: ThemeState = loadState();
 const listeners = new Set<() => void>();
@@ -130,10 +131,13 @@ function loadState(): ThemeState {
   if (typeof window === "undefined") return DEFAULT_STATE;
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return DEFAULT_STATE;
-    const parsed = JSON.parse(raw) as Partial<ThemeState>;
+    const legacy = raw === null ? window.localStorage.getItem(LEGACY_STORAGE_KEY) : null;
+    const saved = raw ?? legacy;
+    if (!saved) return DEFAULT_STATE;
+    const parsed = JSON.parse(saved) as Partial<ThemeState>;
     return {
-      mode: parsed.mode === "light" || parsed.mode === "dark" ? parsed.mode : "auto",
+      mode: parsed.mode === "light" || parsed.mode === "dark" || (raw && parsed.mode === "auto")
+        ? parsed.mode : DEFAULT_STATE.mode,
       light: { ...DEFAULT_LIGHT, ...(parsed.light ?? {}) },
       dark: { ...DEFAULT_DARK, ...(parsed.dark ?? {}) }
     };

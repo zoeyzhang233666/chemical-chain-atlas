@@ -6,20 +6,13 @@ import type {
   EntityDetailRecord,
   EventDetailRecord,
   EventRecord,
-  McpSessionDetail,
-  McpSessionRecord,
-  McpStreamEvent,
-  ModelCallLogRecord,
   ManualImportFormat,
   ProjectGraphRecord,
+  ProjectGraphEventFilter,
   ProjectGraphSuggestionRecord,
   ProjectStatsRecord,
-  PublicAiProviderSettings,
   PublicMcpSettings,
   ChunkingMode,
-  SearchMode,
-  SearchStreamEvent,
-  SearchResult,
   SourceRecord,
   UploadJobRecord
 } from "../types.js";
@@ -108,18 +101,27 @@ export const api = {
 
   async getProjectGraph(
     projectId: string,
-    input: { chunkIds?: string[]; eventIds?: string[]; entityIds?: string[]; entityName?: string; query?: string; limit?: number } = {},
+    input: { chunkIds?: string[]; eventIds?: string[]; entityIds?: string[]; entityName?: string; query?: string; eventCategory?: string; eventFilter?: ProjectGraphEventFilter; page?: number; limit?: number } = {},
+    signal?: AbortSignal,
   ) {
+    if (input.eventFilter) {
+      return request<{ graph: ProjectGraphRecord }>(`/api/projects/${projectId}/graph`, {
+        method: "POST", body: JSON.stringify(input), signal, cache: "no-store"
+      });
+    }
     const params = new URLSearchParams();
     if (input.chunkIds?.length) params.set("chunkIds", input.chunkIds.join(","));
     if (input.eventIds?.length) params.set("eventIds", input.eventIds.join(","));
     if (input.entityIds?.length) params.set("entityIds", input.entityIds.join(","));
     if (input.entityName?.trim()) params.set("entityName", input.entityName.trim());
     if (input.query?.trim()) params.set("query", input.query.trim());
+    if (input.eventCategory !== undefined) params.set("eventCategory", input.eventCategory);
+    if (input.page !== undefined) params.set("page", String(input.page));
     if (input.limit) params.set("limit", String(input.limit));
     const query = params.toString();
     return request<{ graph: ProjectGraphRecord }>(
       `/api/projects/${projectId}/graph${query ? `?${query}` : ""}`,
+      { signal, cache: "no-store" },
     );
   },
 
@@ -220,12 +222,6 @@ export const api = {
     };
   },
 
-  async repairMermaid(input: { source: string; error?: string }) {
-    return request<{ repairedSource: string | null }>("/api/mermaid/repair", {
-      method: "POST",
-      body: JSON.stringify(input)
-    });
-  },
 
   async getDocument(documentId: string) {
     return request<{ document: DocumentRecord }>(`/api/documents/${documentId}`);
@@ -302,8 +298,8 @@ export const api = {
     });
   },
 
-  async getEvent(eventId: string) {
-    return request<EventDetailRecord>(`/api/events/${eventId}`);
+  async getEvent(eventId: string, signal?: AbortSignal) {
+    return request<EventDetailRecord>(`/api/events/${eventId}`, { signal });
   },
 
   async updateEvent(eventId: string, input: { title?: string; summary?: string; content?: string }) {
@@ -319,8 +315,8 @@ export const api = {
     });
   },
 
-  async getEntity(entityId: string) {
-    return request<EntityDetailRecord>(`/api/entities/${entityId}`);
+  async getEntity(entityId: string, eventLimit?: number, signal?: AbortSignal) {
+    return request<EntityDetailRecord>(`/api/entities/${entityId}${eventLimit ? `?eventLimit=${eventLimit}` : ""}`, { signal });
   },
 
   async getEntitiesKnowledgeBundle(entityIds: string[]) {
@@ -339,12 +335,23 @@ export const api = {
     });
   },
 
+  async getAtlasKnowledgeByNames(names: string[], projectId?: string, signal?: AbortSignal) {
+    return request<{
+      entities: Array<EntityRecord & { description?: string | null; sourceName?: string | null; eventCount: number }>;
+      events: EventRecord[];
+    }>("/api/chain-atlas/knowledge", {
+      method: "POST",
+      body: JSON.stringify({ names, projectId }),
+      signal,
+    });
+  },
+
   async getChemicalKnowledgeBundle(input: {
     terms: string[];
     cas?: string;
     chemicalName?: string;
     projectId?: string;
-  }) {
+  }, signal?: AbortSignal) {
     return request<{
       entities: Array<
         EntityRecord & {
@@ -357,6 +364,7 @@ export const api = {
     }>("/api/entities/chemical-knowledge", {
       method: "POST",
       body: JSON.stringify(input),
+      signal,
     });
   },
 
@@ -436,6 +444,7 @@ export const api = {
 
   async createStructuredImportJob(input: {
     sourceId: string;
+    appendToDocumentId?: string;
     title?: string;
     fileName?: string;
     format?: ManualImportFormat;
@@ -449,6 +458,7 @@ export const api = {
 
   async createStructuredImportFileJob(input: {
     sourceId: string;
+    appendToDocumentId?: string;
     title?: string;
     fileName: string;
     format?: ManualImportFormat;
@@ -462,6 +472,7 @@ export const api = {
     if (input.title?.trim()) {
       params.set("title", input.title.trim());
     }
+    if (input.appendToDocumentId) params.set("appendToDocumentId", input.appendToDocumentId);
     return request<{ job: UploadJobRecord }>(
       `/api/documents/import-structured/file/jobs?${params.toString()}`,
       {
@@ -482,162 +493,15 @@ export const api = {
     return request<{ job: UploadJobRecord }>(`/api/documents/upload/jobs/${jobId}`);
   },
 
-  async listModelCallLogs(afterSequence = 0) {
-    return request<{
-      logs: ModelCallLogRecord[];
-      latestSequence: number;
-    }>(`/api/model-call-logs?after=${encodeURIComponent(String(afterSequence))}`);
-  },
-
-  async search(input: {
-    query: string;
-    sourceIds: string[];
-    searchMode?: SearchMode;
-    topK?: number;
-  }) {
-    return request<SearchResult>("/api/search", {
-      method: "POST",
-      body: JSON.stringify({
-        query: input.query,
-        sourceIds: input.sourceIds,
-        strategy: "multi",
-        searchMode: input.searchMode ?? "fast",
-        returnTrace: true,
-        topK: input.topK
-      })
-    });
-  },
-
-  async streamSearch(input: {
-    query: string;
-    sourceIds: string[];
-    searchMode?: SearchMode;
-    topK?: number;
-  }, onEvent: (event: SearchStreamEvent) => void) {
-    const response = await fetch("/api/search/stream", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json"
-      },
-      body: JSON.stringify({
-        query: input.query,
-        sourceIds: input.sourceIds,
-        strategy: "multi",
-        searchMode: input.searchMode ?? "fast",
-        returnTrace: true,
-        topK: input.topK
-      })
-    });
-    if (!response.ok || !response.body) {
-      const text = await response.text();
-      const data = safeParseJson(text);
-      throw new Error(data?.error?.message ?? `请求失败：${response.status}`);
-    }
-    await readSseStream(response, onEvent);
-  },
-
-  async listMcpSessions(projectId?: string) {
-    if (projectId) {
-      return request<{ sessions: McpSessionRecord[] }>(`/api/projects/${projectId}/mcp/sessions`);
-    }
-    return request<{ sessions: McpSessionRecord[] }>("/api/mcp/sessions");
-  },
-
-  async createMcpSession(input: { title?: string; sourceIds?: string[] }) {
-    return request<{ session: McpSessionRecord }>("/api/mcp/sessions", {
+  async searchKnowledge(input: { query: string; projectId: string }) {
+    return request<{ matches: ProjectGraphSuggestionRecord[] }>("/api/knowledge/search", {
       method: "POST",
       body: JSON.stringify(input)
     });
-  },
-
-  async getMcpSession(sessionId: string) {
-    return request<McpSessionDetail>(`/api/mcp/sessions/${sessionId}`);
-  },
-
-  async clearMcpSession(sessionId: string) {
-    return request<McpSessionDetail>(`/api/mcp/sessions/${sessionId}/clear`, {
-      method: "POST"
-    });
-  },
-
-  async deleteMcpSession(sessionId: string) {
-    return request<{ deleted: boolean }>(`/api/mcp/sessions/${sessionId}`, {
-      method: "DELETE"
-    });
-  },
-
-  async sendMcpMessage(sessionId: string, content: string) {
-    return request<{
-      detail: McpSessionDetail;
-    }>(`/api/mcp/sessions/${sessionId}/messages`, {
-      method: "POST",
-      body: JSON.stringify({ content })
-    });
-  },
-
-  async streamMcpMessage(
-    sessionId: string,
-    content: string,
-    onEvent: (event: McpStreamEvent) => void,
-    options: { signal?: AbortSignal; autoMermaid?: boolean } = {}
-  ) {
-    const response = await fetch(`/api/mcp/sessions/${sessionId}/messages/stream`, {
-      method: "POST",
-      signal: options.signal,
-      headers: {
-        "Content-Type": "application/json"
-      },
-      body: JSON.stringify({
-        content,
-        autoMermaid: options.autoMermaid ?? false
-      })
-    });
-    if (!response.ok || !response.body) {
-      const text = await response.text();
-      const data = safeParseJson(text);
-      throw new Error(data?.error?.message ?? `请求失败：${response.status}`);
-    }
-
-    await readSseStream(response, onEvent);
-  },
-
-  async getAiSettings() {
-    return request<{ settings: PublicAiProviderSettings }>("/api/settings/ai");
   },
 
   async getMcpSettings() {
     return request<{ settings: PublicMcpSettings }>("/api/settings/mcp");
-  },
-
-  async updateAiSettings(input: {
-    embeddingBaseUrl: string;
-    embeddingModel: string;
-    embeddingDimensions: number;
-    embeddingApiKey?: string;
-    clearEmbeddingApiKey?: boolean;
-    llmBaseUrl: string;
-    llmModel: string;
-    llmApiKey?: string;
-    clearLlmApiKey?: boolean;
-    llmTimeoutMs: number;
-    llmMaxRetries: number;
-    defaultSearchMode: SearchMode;
-    defaultSearchTopK: number;
-    defaultChunkingMode: ChunkingMode;
-    chunkTokenLimit: number;
-    chunkOverlapTokens: number;
-    answerSystemPrompt: string;
-    mermaidTemplate: string;
-    mermaidPendingText: string;
-    mcpSearchMode: SearchMode;
-    graphDefaultLayoutStyle: string;
-    welcomePromptTemplates: string[];
-    longTermMemoryEnabled: boolean;
-  }) {
-    return request<{ settings: PublicAiProviderSettings }>("/api/settings/ai", {
-      method: "PUT",
-      body: JSON.stringify(input)
-    });
   }
 };
 
@@ -664,6 +528,8 @@ export async function readSseStream<T>(
   let buffer = "";
   let sawDone = false;
   let streamClosed = false;
+  let streamRunId: string | undefined;
+  let lastSequence = 0;
 
   const consumeFrame = (frame: string) => {
     const lines = frame.split(/\r?\n/);
@@ -683,12 +549,29 @@ export async function readSseStream<T>(
     } catch {
       throw new Error("流式响应包含无法解析的事件数据。");
     }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw new Error("流式响应事件格式无效。");
+    }
     const eventTypeFromData =
       parsed && typeof parsed === "object" && "type" in parsed
         ? (parsed as { type?: unknown }).type
         : undefined;
+    if (namedEvent && typeof eventTypeFromData === "string" && namedEvent !== eventTypeFromData) {
+      throw new Error("流式响应事件名称与数据不一致。");
+    }
+    if ("runId" in parsed || "sequence" in parsed || streamRunId) {
+      if (!("runId" in parsed) || typeof parsed.runId !== "string" ||
+          !("sequence" in parsed) || !Number.isSafeInteger(parsed.sequence) ||
+          (streamRunId && streamRunId !== parsed.runId) ||
+          parsed.sequence !== lastSequence + 1) {
+        throw new Error("流式回答的运行标识或事件顺序不一致。");
+      }
+      streamRunId = parsed.runId;
+      lastSequence = parsed.sequence;
+    }
     const eventType =
       typeof eventTypeFromData === "string" ? eventTypeFromData : namedEvent;
+    if (eventType === "cancelled") throw new DOMException("已停止生成。", "AbortError");
     if (eventType === "error") {
       const message =
         parsed && typeof parsed === "object" && "message" in parsed

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Component, useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import {
   Background,
   BackgroundVariant,
@@ -9,6 +9,7 @@ import {
   Position,
   ReactFlow,
   ReactFlowProvider,
+  ViewportPortal,
   getViewportForBounds,
   type Edge,
   type EdgeProps,
@@ -20,18 +21,66 @@ import {
   useReactFlow,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
-import { RefreshCw, Search } from "lucide-react";
+import { ChevronLeft, ChevronRight, List, Maximize, Minimize, Search, X } from "lucide-react";
 import type {
   ProjectGraphChunkRecord,
   ProjectGraphEntityRecord,
   ProjectGraphEventRecord,
   ProjectGraphRecord,
+  ProjectGraphEventFilter,
   ProjectGraphSuggestionRecord,
+  QuestionAnchor,
 } from "../types";
 import { Button } from "./ui/button";
 import { cn } from "../lib/utils";
 import type { SupportedLanguage } from "../i18n";
 import { RichTextFragment } from "./RichText";
+import { buildSceneData, layoutUniverse, type SceneNode } from "../lib/graph-scene-data";
+import { ParticleGalaxy } from "./universe/ParticleGalaxy";
+import "./universe/universe.css";
+
+type Graph3DRenderer = typeof import("./ProjectGraph3D")["default"];
+let loadedGraph3D: Graph3DRenderer | null = null;
+
+export function loadProjectGraph3D() {
+  return import("./ProjectGraph3D").then((module) => {
+    loadedGraph3D = module.default;
+    return module.default;
+  });
+}
+
+function ProjectGraph3D({ loadingLabel, ...props }: ComponentProps<Graph3DRenderer> & { loadingLabel: string }) {
+  const [Renderer, setRenderer] = useState<Graph3DRenderer | null>(() => loadedGraph3D);
+  const onUnavailable = useRef(props.onUnavailable);
+  onUnavailable.current = props.onUnavailable;
+
+  useEffect(() => {
+    if (Renderer) return;
+    let active = true;
+    void loadProjectGraph3D().then((renderer) => {
+      if (active) setRenderer(() => renderer);
+    }, () => {
+      if (active) onUnavailable.current();
+    });
+    return () => { active = false; };
+  }, [Renderer]);
+
+  return Renderer ? <Renderer {...props} /> : (
+    <div role="status" className="grid h-full place-items-center text-sm text-muted-foreground">
+      {loadingLabel}
+    </div>
+  );
+}
+
+class SceneBoundary extends Component<{ onUnavailable: () => void; children: ReactNode }, { failed: boolean }> {
+  state = { failed: false };
+
+  static getDerivedStateFromError() { return { failed: true }; }
+
+  componentDidCatch() { this.props.onUnavailable(); }
+
+  render() { return this.state.failed ? null : this.props.children; }
+}
 
 type GraphNodeData = {
   label: string;
@@ -39,6 +88,9 @@ type GraphNodeData = {
   expanded: boolean;
   entityType?: string;
   entityTypeColor?: string;
+  category?: string;
+  showLabel?: boolean;
+  labelSide?: "left" | "right";
 } & Record<string, unknown>;
 
 type GraphNode = Node<GraphNodeData>;
@@ -61,9 +113,6 @@ const FOCUS_ENTITY_LIMIT = 96;
 const SEARCH_LAYER_EVENT_LIMIT = 66;
 const COLUMN_EVENT_LIMIT = 28;
 const DEFAULT_FOCUS_EVENT_LIMIT = SEARCH_LAYER_EVENT_LIMIT;
-const SHOWCASE_ENTITY_LIMIT = 34;
-const SHOWCASE_EVENT_LIMIT = 12;
-const SHOWCASE_TOP_CANDIDATE_LIMIT = 18;
 const QUESTION_NODE_ID = "__sag_question__";
 const QUESTION_NODE_WIDTH = 310;
 const EDGE_DASH_PATTERN = "8 8";
@@ -77,42 +126,15 @@ type GraphPosition = {
   root?: boolean;
 };
 
-type GraphShowcaseMode = "overview" | "frequency" | "relations" | "events";
-type ActiveGraphMode = GraphShowcaseMode | "manual";
-
-type GraphShowcase = {
-  mode: GraphShowcaseMode;
-  title: string;
-  entityIds: string[];
-  eventIds: string[];
-  linkedNodeIds: string[];
-};
-
 type ActiveEventBatch = {
-  kind: "entity" | "focus";
   label: string;
   sourceEntityIds: string[];
   eventIds: string[];
-  offset: number;
 };
-
-const GRAPH_SHOWCASE_BUTTONS: Array<{
-  mode: GraphShowcaseMode;
-  zh: string;
-  en: string;
-}> = [
-  { mode: "frequency", zh: "高频化工品", en: "Core chemicals" },
-  { mode: "events", zh: "高关联事件", en: "Key events" },
-];
-
-const DEFAULT_GRAPH_SHOWCASE_MODES: GraphShowcaseMode[] = [
-  "frequency",
-  "events",
-];
 
 export type GraphLayoutStyle = "search_layers" | "entity_inner" | "columns";
 
-export function ProjectGraphFlow(props: {
+type GraphProps = {
   graph: ProjectGraphRecord;
   focus?: {
     key: string;
@@ -122,7 +144,20 @@ export function ProjectGraphFlow(props: {
     entityIds: string[];
     primaryEntityId?: string;
   } | null;
-  defaultLayoutStyle?: string;
+  eventFilter: ProjectGraphEventFilter;
+  entityScope: { id: string; label: string } | null;
+  onEventFilterChange: (filter: ProjectGraphEventFilter) => void;
+  onFocusEntity: (id: string, label: string) => void;
+  onClearSelection: () => void;
+  onReturnFromEntity: () => void;
+  onEventPageChange: (page: number) => void;
+  eventPageLoading: boolean;
+  initialLoading?: boolean;
+  compact?: boolean;
+  universe2D?: boolean;
+  preferenceKey?: string;
+  selectedExternalId?: string;
+  onPickNode?: (node: QuestionAnchor & { label: string }) => void;
   language: SupportedLanguage;
   onSearch?: (query: string) => void;
   onRequestSuggestions?: (
@@ -133,7 +168,9 @@ export function ProjectGraphFlow(props: {
   onOpenChunk: (chunkId: string) => void;
   onOpenEvent: (eventId: string) => void;
   onOpenEntity: (entityId: string) => void;
-}) {
+};
+
+export function ProjectGraphFlow(props: GraphProps) {
   return (
     <ReactFlowProvider>
       <ProjectGraphCanvas {...props} />
@@ -141,28 +178,7 @@ export function ProjectGraphFlow(props: {
   );
 }
 
-function ProjectGraphCanvas(props: {
-  graph: ProjectGraphRecord;
-  focus?: {
-    key: string;
-    query: string;
-    chunkIds: string[];
-    eventIds: string[];
-    entityIds: string[];
-    primaryEntityId?: string;
-  } | null;
-  defaultLayoutStyle?: string;
-  language: SupportedLanguage;
-  onSearch?: (query: string) => void;
-  onRequestSuggestions?: (
-    query: string,
-    signal: AbortSignal,
-  ) => Promise<ProjectGraphSuggestionRecord[]>;
-  onSelectSuggestion?: (suggestion: ProjectGraphSuggestionRecord) => void;
-  onOpenChunk: (chunkId: string) => void;
-  onOpenEvent: (eventId: string) => void;
-  onOpenEntity: (entityId: string) => void;
-}) {
+function ProjectGraphCanvas(props: GraphProps) {
   const initialEntityIds = useMemo(
     () =>
       new Set(
@@ -188,7 +204,19 @@ function ProjectGraphCanvas(props: {
     new Set(),
   );
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+  const [mode, setMode] = useState<"2d" | "3d">(() =>
+    localStorage.getItem("sag:hypergraph:mode") === "2d" ? "2d" : "3d");
+  const [storedFilters] = useState(() => {
+    if (!props.preferenceKey) return [];
+    try {
+      const value = JSON.parse(localStorage.getItem(`${props.preferenceKey}:types`) ?? "[]");
+      return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
+    } catch { return []; }
+  });
+  const [sceneUnavailable, setSceneUnavailable] = useState(false);
+  const camera = useRef<{ x: number; y: number; z: number } | null>(null);
   const [graphQuery, setGraphQuery] = useState("");
+  const [composingGraphQuery, setComposingGraphQuery] = useState(false);
   const [suggestionsOpen, setSuggestionsOpen] = useState(false);
   const [remoteSuggestionState, setRemoteSuggestionState] = useState<{
     query: string;
@@ -199,41 +227,102 @@ function ProjectGraphCanvas(props: {
   const [queryLinkedNodeIds, setQueryLinkedNodeIds] = useState<Set<string>>(
     new Set(),
   );
+  const starView = mode === "3d" || Boolean(props.universe2D);
   const [selectedEntityTypes, setSelectedEntityTypes] = useState<Set<string>>(
-    new Set(),
+    () => new Set(storedFilters),
   );
   const [entityTypeQuery, setEntityTypeQuery] = useState("");
   const [entityTypeFilterCollapsed, setEntityTypeFilterCollapsed] =
-    useState(false);
-  const [activeGraphMode, setActiveGraphMode] = useState<ActiveGraphMode>(() =>
-    randomGraphShowcaseMode(),
-  );
+    useState(Boolean(props.universe2D));
   const [activeEventBatch, setActiveEventBatch] =
     useState<ActiveEventBatch | null>(null);
   const [ignoredFocusKey, setIgnoredFocusKey] = useState<string | null>(null);
-  const [showcaseSeed, setShowcaseSeed] = useState(() =>
-    Math.floor(Math.random() * 1_000_000),
-  );
-  const [showcaseRevision, setShowcaseRevision] = useState(0);
   const [layoutStyle, setLayoutStyle] = useState<GraphLayoutStyle>(() =>
-    normalizeGraphLayoutStyle(props.defaultLayoutStyle),
+    "columns",
   );
   const [layoutRevision, setLayoutRevision] = useState(0);
   const expandedEventIdsRef = useRef(expandedEventIds);
   const [nodes, setNodes, onNodesChange] = useNodesState<GraphNode>([]);
   const [edges, setEdges, onEdgesChange] = useEdgesState<GraphEdge>([]);
+
+  const [entityFilterUsed, setEntityFilterUsed] = useState(() =>
+    Boolean(props.preferenceKey && localStorage.getItem(`${props.preferenceKey}:entity-filter`) === "true")
+  );
+  useEffect(() => {
+    if (!sceneUnavailable) localStorage.setItem("sag:hypergraph:mode", mode);
+  }, [mode, sceneUnavailable]);
+  useEffect(() => {
+    if (!props.preferenceKey) return;
+    localStorage.setItem(`${props.preferenceKey}:types`, JSON.stringify([...selectedEntityTypes]));
+    localStorage.setItem(`${props.preferenceKey}:entity-filter`, String(entityFilterUsed));
+  }, [mode, selectedEntityTypes, entityFilterUsed, props.preferenceKey]);
+  const sceneData = useMemo(() => {
+    if (!starView) return { nodes: [], links: [], cropped: false };
+    // The current database page is authoritative. React Flow may still hold the previous page.
+    const events: SceneNode[] = props.graph.events.map((event) => ({
+      id: event.id,
+      kind: "event",
+      label: event.title,
+      category: event.category?.trim() || graphText(props.language, "未分类", "Uncategorized"),
+    }));
+    const eventIds = new Set(events.map((event) => event.id));
+    const linkedEntities = new Set(props.graph.edges.filter((edge) => eventIds.has(edge.eventId)).map((edge) => edge.entityId));
+    const linkedChunks = new Set(props.graph.chunkEventEdges.filter((edge) => eventIds.has(edge.eventId)).map((edge) => edge.chunkId));
+    const filterEntities = entityFilterUsed || selectedEntityTypes.size > 0;
+    const entities: SceneNode[] = props.graph.entities
+      .filter((entity) => linkedEntities.has(entity.id)
+        && (entity.id === props.entityScope?.id || !filterEntities || selectedEntityTypes.has(normalizeEntityType(entity.type))))
+      .map((entity) => ({ id: entity.id, kind: "entity", label: entity.name }));
+    const chunks: SceneNode[] = (props.graph.chunks ?? [])
+      .filter((chunk) => linkedChunks.has(chunk.id))
+      .map((chunk) => ({ id: chunk.id, kind: "chunk", label: chunk.heading || chunk.content.slice(0, 56) }));
+
+    return buildSceneData({
+      nodes: [...events, ...entities, ...chunks],
+      graph: props.graph,
+      priority: new Set(props.entityScope ? [props.entityScope.id] : []),
+      compact: props.compact ?? false,
+    });
+  }, [props.graph, props.language, props.compact, props.entityScope?.id, selectedEntityTypes, starView, entityFilterUsed]);
+  const flatScene = useMemo(() => {
+    if (!props.universe2D || mode !== "2d") return null;
+    const positions = layoutUniverse(sceneData.nodes, sceneData.links);
+    const chunks = new Set(sceneData.nodes.filter((node) => node.kind === "chunk").map((node) => node.id));
+    let labeled = 0;
+    return {
+      nodes: sceneData.nodes.map((node): GraphNode => {
+        const position = positions.get(node.id)!;
+        const selected = selectedNodeId === node.id;
+        return { id: node.id, type: "universe", width: 25, height: 25, position: { x: position.x * 3, y: -position.y * 3 },
+          selected, draggable: false, ariaLabel: [node.label, node.category].filter(Boolean).join(" · "),
+          data: { ...node, expanded: false, labelSide: position.x > 0 ? "left" : "right",
+            showLabel: selected || (node.kind === "event" && labeled++ < 8) } };
+      }),
+      links: sceneData.links.flatMap(({ source, target }) => {
+        const from = positions.get(source);
+        const to = positions.get(target);
+        if (!from || !to) return [];
+        return [{
+          key: JSON.stringify([source, target]),
+          from, to,
+          kind: chunks.has(source) ? "chunk-event" : "event-entity",
+          highlighted: source === selectedNodeId || target === selectedNodeId
+        }];
+      })
+    };
+  }, [props.universe2D, mode, sceneData, selectedNodeId]);
   const { fitView, getNode, setCenter, setViewport } = useReactFlow<GraphNode, GraphEdge>();
   const graphEdgeTypes = useMemo(() => ({ bus: BusEdge }), []);
-  const graphNodeTypes = useMemo(() => ({ rich: RichGraphNode }), []);
+  const graphNodeTypes = useMemo(() => ({ rich: RichGraphNode, universe: UniverseGraphNode }), []);
   const clickTimerRef = useRef<number | null>(null);
   const flowContainerRef = useRef<HTMLDivElement | null>(null);
+  const graphToolbarRef = useRef<HTMLDivElement>(null);
   const shouldFitViewRef = useRef(true);
   const pendingCenterNodeIdRef = useRef<string | null>(null);
   const pendingFitNodeIdsRef = useRef<{
     nodeIds: string[];
     centerNodeId?: string;
   } | null>(null);
-  const appliedFocusKeyRef = useRef<string | null>(null);
   const effectiveFocus =
     props.focus && props.focus.key !== ignoredFocusKey ? props.focus : null;
 
@@ -337,33 +426,14 @@ function ProjectGraphCanvas(props: {
     }
     return map;
   }, [entityById, props.graph.edges, props.graph.events]);
-  const activeShowcase = useMemo(
-    () =>
-      activeGraphMode === "manual"
-        ? null
-        : buildGraphShowcase({
-            graph: props.graph,
-            mode: activeGraphMode,
-            seed: showcaseSeed + showcaseRevision * 9973,
-            language: props.language,
-          }),
-    [
-      activeGraphMode,
-      props.graph,
-      props.language,
-      showcaseRevision,
-      showcaseSeed,
-    ],
-  );
-
   const positionByNodeId = useMemo(
     () => buildCircularPositionMap(props.graph),
     [props.graph],
   );
-  const eventDisplayLimit = getGraphEventDisplayLimit(layoutStyle);
+  const eventDisplayLimit = props.graph.eventPage?.pageSize ?? getGraphEventDisplayLimit(layoutStyle);
   const localSuggestions = useMemo(
-    () => rankGraphSuggestions(props.graph, graphQuery, 10, eventDisplayLimit),
-    [eventDisplayLimit, graphQuery, props.graph],
+    () => props.onRequestSuggestions ? [] : rankGraphSuggestions(props.graph, graphQuery, 10, eventDisplayLimit),
+    [eventDisplayLimit, graphQuery, props.graph, props.onRequestSuggestions],
   );
   const normalizedSuggestionQuery = graphQuery.trim();
   const remoteSuggestions = useMemo(
@@ -385,22 +455,6 @@ function ProjectGraphCanvas(props: {
     Boolean(normalizedSuggestionQuery && props.onRequestSuggestions) &&
     (remoteSuggestionState.query !== normalizedSuggestionQuery ||
       remoteSuggestionState.loading);
-  const graphIdentity = useMemo(
-    () =>
-      [
-        (props.graph.chunks ?? []).map((chunk) => chunk.id).join(","),
-        props.graph.entities.map((entity) => entity.id).join(","),
-        props.graph.events.map((event) => event.id).join(","),
-        (props.graph.chunkEventEdges ?? [])
-          .map((edge) => `${edge.chunkId}:${edge.eventId}`)
-          .join(","),
-        props.graph.edges
-          .map((edge) => `${edge.entityId}:${edge.eventId}`)
-          .join(","),
-      ].join("|"),
-    [props.graph],
-  );
-
   const visibleGraphScope = useMemo(
     () =>
       buildVisibleGraphScope({
@@ -473,7 +527,9 @@ function ProjectGraphCanvas(props: {
     () =>
       buildEntityTypeOptionsFromScope({
         scopeEntityIds: entityTypeScopeEntityIds,
-        visibleEntityIds: visibleGraphScopeAfterEntityFilter.visibleEntityIds,
+        visibleEntityIds: starView
+          ? new Set(sceneData.nodes.filter((node) => node.kind === "entity").map((node) => node.id))
+          : visibleGraphScopeAfterEntityFilter.visibleEntityIds,
         entityById,
         language: props.language,
       }),
@@ -481,6 +537,8 @@ function ProjectGraphCanvas(props: {
       entityById,
       entityTypeScopeEntityIds,
       props.language,
+      sceneData,
+      starView,
       visibleGraphScopeAfterEntityFilter.visibleEntityIds,
     ],
   );
@@ -496,8 +554,7 @@ function ProjectGraphCanvas(props: {
   }, [entityTypeOptions, entityTypeQuery]);
 
   const graphModel = useMemo(
-    () =>
-      buildVisibleGraph({
+    () => mode === "2d" ? buildVisibleGraph({
         initialEntityIds,
         expandedEntityIds,
         expandedEventIds,
@@ -515,13 +572,14 @@ function ProjectGraphCanvas(props: {
         chunkEventEdges: props.graph.chunkEventEdges ?? [],
         positionByNodeId,
         selectedNodeId,
-        activeQueryLabel,
+        activeQueryLabel: props.compact ? "" : activeQueryLabel,
         queryLinkedNodeIds,
         selectedEntityTypes,
         layoutStyle,
         layoutRevision,
-      }),
+      }) : null,
     [
+      mode,
       activeQueryLabel,
       chunkById,
       chunkIdByEventId,
@@ -539,6 +597,7 @@ function ProjectGraphCanvas(props: {
       positionByNodeId,
       props.graph.chunkEventEdges,
       props.graph.edges,
+      props.compact,
       queryLinkedNodeIds,
       selectedEntityTypes,
       layoutStyle,
@@ -547,31 +606,8 @@ function ProjectGraphCanvas(props: {
     ],
   );
 
-  function applyShowcase(showcase: GraphShowcase | null) {
-    if (!showcase) return;
-    setActiveEventBatch(null);
-    shouldFitViewRef.current = true;
-    setExpandedEntityIds(new Set());
-    setExpandedEventIds(new Set());
-    setFocusedChunkIds(new Set());
-    setFocusedEntityIds(new Set(showcase.entityIds));
-    setFocusedEventIds(new Set(showcase.eventIds));
-    setSelectedNodeId(null);
-    setActiveQueryLabel(showcase.title);
-    setQueryLinkedNodeIds(
-      new Set(
-        showcase.linkedNodeIds.length > 0
-          ? showcase.linkedNodeIds
-          : [...showcase.eventIds, ...showcase.entityIds].slice(0, 6),
-      ),
-    );
-    setSelectedEntityTypes(new Set());
-    setEntityTypeQuery("");
-    setSuggestionsOpen(false);
-    setLayoutRevision((current) => current + 1);
-  }
-
   useEffect(() => {
+    if (!graphModel) return;
     setNodes(graphModel.nodes);
     setEdges(graphModel.edges);
     if (shouldFitViewRef.current) {
@@ -594,8 +630,7 @@ function ProjectGraphCanvas(props: {
     }
   }, [
     fitView,
-    graphModel.edges,
-    graphModel.nodes,
+    graphModel,
     setEdges,
     setNodes,
     getNode,
@@ -604,14 +639,8 @@ function ProjectGraphCanvas(props: {
   ]);
 
   useEffect(() => {
-    if (effectiveFocus) return;
-    if (!activeShowcase) return;
-    applyShowcase(activeShowcase);
-  }, [activeShowcase, graphIdentity, effectiveFocus?.key]);
-
-  useEffect(() => {
     const query = graphQuery.trim();
-    if (!query || !suggestionsOpen || !props.onRequestSuggestions) {
+    if (!query || composingGraphQuery || !suggestionsOpen || !props.onRequestSuggestions) {
       setRemoteSuggestionState({ query: "", loading: false, suggestions: [] });
       return;
     }
@@ -640,7 +669,7 @@ function ProjectGraphCanvas(props: {
           if (controller.signal.aborted) return;
           setRemoteSuggestionState({ query, loading: false, suggestions: [] });
         });
-    }, 250);
+    }, 75);
 
     return () => {
       window.clearTimeout(timer);
@@ -648,21 +677,25 @@ function ProjectGraphCanvas(props: {
     };
   }, [
     eventDisplayLimit,
+    composingGraphQuery,
     graphQuery,
     props.onRequestSuggestions,
     suggestionsOpen,
   ]);
 
   useEffect(() => {
-    if (effectiveFocus || !appliedFocusKeyRef.current) return;
-    appliedFocusKeyRef.current = null;
+    if (effectiveFocus || (props.graph.scope === "focus" && !props.entityScope)) return;
     shouldFitViewRef.current = true;
-    setGraphQuery("");
-    setActiveGraphMode(randomGraphShowcaseMode());
-    setShowcaseSeed(Math.floor(Math.random() * 1_000_000));
-    setShowcaseRevision((current) => current + 1);
-    setSuggestionsOpen(false);
-  }, [effectiveFocus?.key]);
+    setActiveEventBatch(null);
+    setExpandedEntityIds(new Set());
+    setExpandedEventIds(new Set());
+    setFocusedChunkIds(new Set());
+    setFocusedEntityIds(new Set());
+    setFocusedEventIds(new Set(props.graph.events.slice(0, eventDisplayLimit).map((event) => event.id)));
+    setSelectedNodeId(null);
+    setActiveQueryLabel("");
+    setQueryLinkedNodeIds(new Set());
+  }, [props.graph, eventDisplayLimit, effectiveFocus, props.entityScope?.id]);
 
   useEffect(() => {
     const availableTypes = new Set(
@@ -684,18 +717,7 @@ function ProjectGraphCanvas(props: {
   }, [entityTypeOptions]);
 
   useEffect(() => {
-    const nextLayoutStyle = normalizeGraphLayoutStyle(props.defaultLayoutStyle);
-    setLayoutStyle((current) => {
-      if (current === nextLayoutStyle) return current;
-      shouldFitViewRef.current = true;
-      setLayoutRevision((revision) => revision + 1);
-      return nextLayoutStyle;
-    });
-  }, [props.defaultLayoutStyle]);
-
-  useEffect(() => {
     if (!effectiveFocus) return;
-    appliedFocusKeyRef.current = effectiveFocus.key;
     setIgnoredFocusKey(null);
     const focusChunkIds = effectiveFocus.chunkIds.filter((id) => chunkById.has(id));
     const eventIdsFromChunks = uniqueGraphIds(
@@ -740,8 +762,8 @@ function ProjectGraphCanvas(props: {
       : directEntityIds;
     const directEvidenceEventIds =
       directEventIds.length > 0 ? directEventIds : eventIdsFromChunks;
-    const allEventIds =
-      directEvidenceEventIds.length > 0
+    const allEventIds = props.graph.eventPage ? [...eventById.keys()]
+      : directEvidenceEventIds.length > 0
         ? directEvidenceEventIds
         : eventIdsFromEntities.length > 0
           ? eventIdsFromEntities
@@ -750,28 +772,25 @@ function ProjectGraphCanvas(props: {
     if (allEventIds.length > 0) {
       applyEventBatch(
         {
-          kind: "focus",
           label: effectiveFocus.query,
           sourceEntityIds: queryScopeEntityIds,
           eventIds: allEventIds,
-          offset: 0,
         },
         eventDisplayLimit,
       );
       return;
     }
 
-    setActiveGraphMode("manual");
     setActiveEventBatch(null);
     setExpandedEntityIds(new Set());
     setExpandedEventIds(new Set());
-    setFocusedChunkIds(new Set());
+    setFocusedChunkIds(new Set(props.compact ? focusChunkIds : []));
     setFocusedEntityIds(new Set(queryScopeEntityIds));
     setFocusedEventIds(new Set());
-    setSelectedNodeId(null);
-    setSelectedEntityTypes(
-      buildSelectedEntityTypes(queryScopeEntityIds, entityById),
-    );
+    if (!props.compact) {
+      setSelectedNodeId(null);
+      setSelectedEntityTypes(buildSelectedEntityTypes(queryScopeEntityIds, entityById));
+    }
     setGraphQuery(effectiveFocus.query);
     setActiveQueryLabel(
       `${graphText(props.language, "当前搜索", "Search")} · ${effectiveFocus.query}`,
@@ -789,6 +808,7 @@ function ProjectGraphCanvas(props: {
     eventIdsByEntityId,
     eventDisplayLimit,
     props.graph.scope,
+    props.graph.eventPage,
     props.language,
   ]);
 
@@ -819,35 +839,72 @@ function ProjectGraphCanvas(props: {
     eventIdsByEntityId,
     expandedEventIds,
     focusedEventIds,
+    mode,
     queryLinkedNodeIds,
   ]);
 
+  useEffect(() => {
+    if (props.selectedExternalId) {
+      requestGraphNodeFocus(props.selectedExternalId);
+    }
+  }, [mode, props.selectedExternalId, props.graph]);
+
+  useEffect(() => {
+    if (!props.universe2D || mode !== "2d") return;
+    const frame = requestAnimationFrame(() => {
+      void fitView({ padding: 0.36, maxZoom: 1.15, duration: 220 });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [props.universe2D, mode, props.graph, fitView]);
+
+  useEffect(() => {
+    const toolbar = graphToolbarRef.current;
+    const container = flowContainerRef.current;
+    if (!starView || !toolbar || !container) return;
+    const fitToolbar = () => container.style.setProperty("--atlas-graph-toolbar-height", `${toolbar.offsetHeight}px`);
+    const observer = new ResizeObserver(fitToolbar);
+    observer.observe(toolbar);
+    fitToolbar();
+    return () => observer.disconnect();
+  }, [starView]);
+
   const onNodeClick: NodeMouseHandler<GraphNode> = (event, node) => {
     event.stopPropagation();
+    selectGraphNode(node.id, node.data);
+  };
+
+  function selectGraphNode(id: string, data: Pick<GraphNodeData, "kind" | "label">) {
     clearClickTimer();
-    const data = node.data as GraphNodeData;
     if (data.kind === "question") {
       setSelectedNodeId(null);
       return;
     }
 
-    setSelectedNodeId(node.id);
+    setSelectedNodeId(id);
+    props.onPickNode?.({ kind: data.kind, id, label: data.label });
     if (data.kind === "chunk") {
-      props.onOpenChunk(node.id);
+      props.onOpenChunk(id);
       return;
     }
     if (data.kind === "entity") {
-      props.onOpenEntity(node.id);
+      if (mode === "3d") props.onFocusEntity(id, data.label);
+      else props.onOpenEntity(id);
       return;
     }
 
-    props.onOpenEvent(node.id);
+    props.onOpenEvent(id);
+    if (mode === "3d") return;
     clickTimerRef.current = window.setTimeout(() => {
-      expandEventNode(node.id);
-      requestEventEntityFit(node.id);
+      expandEventNode(id);
+      requestEventEntityFit(id);
       clickTimerRef.current = null;
     }, 220);
-  };
+  }
+
+  function unavailable() {
+    setSceneUnavailable(true);
+    setMode("2d");
+  }
 
   const onNodeDoubleClick: NodeMouseHandler<GraphNode> = (event, node) => {
     event.stopPropagation();
@@ -977,6 +1034,10 @@ function ProjectGraphCanvas(props: {
 
   function requestGraphNodeFocus(nodeId: string) {
     if (!nodeId) return;
+    if (mode === "3d") {
+      setSelectedNodeId(nodeId);
+      return;
+    }
     shouldFitViewRef.current = false;
     pendingCenterNodeIdRef.current = nodeId;
     setSelectedNodeId(nodeId);
@@ -1028,55 +1089,12 @@ function ProjectGraphCanvas(props: {
     }
   }
 
-  function clearChatFocusForShowcase() {
-    appliedFocusKeyRef.current = null;
-    setActiveEventBatch(null);
-    setIgnoredFocusKey(props.focus?.key ?? null);
-    setSuggestionsOpen(false);
-    setSelectedNodeId(null);
-    setGraphQuery("");
-  }
-
-  function resetGraph() {
-    shouldFitViewRef.current = true;
-    clearChatFocusForShowcase();
-    setActiveGraphMode(randomGraphShowcaseMode());
-    setShowcaseSeed(Math.floor(Math.random() * 1_000_000));
-    setShowcaseRevision((current) => current + 1);
-  }
-
-  function showGraphPreset(mode: GraphShowcaseMode) {
-    shouldFitViewRef.current = true;
-    clearChatFocusForShowcase();
-    setActiveGraphMode(mode);
-    setShowcaseSeed(Math.floor(Math.random() * 1_000_000));
-    setShowcaseRevision((current) => current + 1);
-  }
-
-  function rotateGraphShowcase() {
-    shouldFitViewRef.current = true;
-    clearChatFocusForShowcase();
-    setActiveGraphMode((current) =>
-      current === "manual" || current === "overview"
-        ? randomGraphShowcaseMode()
-        : current,
-    );
-    setShowcaseSeed(Math.floor(Math.random() * 1_000_000));
-    setShowcaseRevision((current) => current + 1);
-  }
-
-  function autoLayoutCurrentGraph() {
-    shouldFitViewRef.current = true;
-    setSelectedNodeId(null);
-    setLayoutRevision((current) => current + 1);
-  }
-
   function changeLayoutStyle(value: GraphLayoutStyle) {
     shouldFitViewRef.current = true;
     setSelectedNodeId(null);
     setLayoutStyle(value);
     if (activeEventBatch) {
-      applyEventBatch(activeEventBatch, getGraphEventDisplayLimit(value));
+      applyEventBatch(activeEventBatch, props.graph.eventPage?.pageSize ?? getGraphEventDisplayLimit(value));
       return;
     }
     setLayoutRevision((current) => current + 1);
@@ -1104,21 +1122,17 @@ function ProjectGraphCanvas(props: {
     input: ActiveEventBatch,
     displayLimit = eventDisplayLimit,
   ) {
-    const totalEventCount = input.eventIds.length;
-    const offset = totalEventCount > 0 ? input.offset % totalEventCount : 0;
-    const visibleEventIds = input.eventIds.slice(
-      offset,
-      offset + displayLimit,
-    );
+    const visibleEventIds = input.eventIds.slice(0, displayLimit);
     const entityIds = collectBatchEntityIds(input.sourceEntityIds, visibleEventIds);
-    setActiveGraphMode("manual");
     setExpandedEntityIds(new Set());
     setExpandedEventIds(new Set());
-    setFocusedChunkIds(new Set());
+    setFocusedChunkIds(new Set(props.compact ? effectiveFocus?.chunkIds ?? [] : []));
     setFocusedEntityIds(entityIds);
     setFocusedEventIds(new Set(visibleEventIds));
-    setSelectedNodeId(null);
-    setSelectedEntityTypes(new Set());
+    if (!props.compact) {
+      setSelectedNodeId(null);
+      setSelectedEntityTypes(new Set());
+    }
     setGraphQuery(input.label);
     setActiveQueryLabel(
       `${graphText(props.language, "当前搜索", "Search")} · ${input.label}`,
@@ -1126,22 +1140,10 @@ function ProjectGraphCanvas(props: {
     setQueryLinkedNodeIds(
       new Set(visibleEventIds.length > 0 ? visibleEventIds : input.sourceEntityIds),
     );
-    setActiveEventBatch({
-      ...input,
-      offset,
-    });
+    setActiveEventBatch(input);
     setSuggestionsOpen(false);
     setLayoutRevision((current) => current + 1);
     shouldFitViewRef.current = true;
-  }
-
-  function showNextEventBatch() {
-    if (!activeEventBatch) return;
-    const nextOffset =
-      activeEventBatch.offset + eventDisplayLimit >= activeEventBatch.eventIds.length
-        ? 0
-        : activeEventBatch.offset + eventDisplayLimit;
-    applyEventBatch({ ...activeEventBatch, offset: nextOffset });
   }
 
   function selectSuggestion(suggestion: GraphSuggestion) {
@@ -1162,7 +1164,6 @@ function ProjectGraphCanvas(props: {
   }
 
   function revealSuggestion(suggestion: GraphSuggestion) {
-    appliedFocusKeyRef.current = null;
     setIgnoredFocusKey(props.focus?.key ?? null);
     setActiveEventBatch(null);
 
@@ -1171,11 +1172,9 @@ function ProjectGraphCanvas(props: {
         ? suggestion.entityIds
         : [suggestion.id];
       applyEventBatch({
-        kind: "entity",
         label: suggestion.label,
         sourceEntityIds: suggestionEntityIds,
         eventIds: collectEntityBatchEventIds(suggestionEntityIds),
-        offset: 0,
       });
       return;
     }
@@ -1203,7 +1202,6 @@ function ProjectGraphCanvas(props: {
         entityIds.add(entityId);
       }
     }
-    setActiveGraphMode("manual");
     setExpandedEntityIds(new Set());
     setExpandedEventIds(new Set());
     setFocusedChunkIds(new Set());
@@ -1253,11 +1251,91 @@ function ProjectGraphCanvas(props: {
     setExpandedEventIds(new Set());
   }
 
+  const [canvasFullscreen, setCanvasFullscreen] = useState(false);
+  const ownedNativeFullscreen = useRef(false);
+
+  function closeFullscreen() {
+    setCanvasFullscreen(false);
+    if (ownedNativeFullscreen.current && document.fullscreenElement === document.documentElement) {
+      void document.exitFullscreen().catch(() => {});
+    }
+    ownedNativeFullscreen.current = false;
+  }
+
+  function toggleFullscreen() {
+    if (canvasFullscreen) {
+      closeFullscreen();
+      return;
+    }
+    setCanvasFullscreen(true);
+    const root = document.documentElement;
+    if (!document.fullscreenElement && root.requestFullscreen) {
+      ownedNativeFullscreen.current = true;
+      void root.requestFullscreen().catch(() => { ownedNativeFullscreen.current = false; });
+    }
+  }
+
+  useEffect(() => {
+    const onFullscreenChange = () => {
+      if (ownedNativeFullscreen.current && !document.fullscreenElement) {
+        ownedNativeFullscreen.current = false;
+        setCanvasFullscreen(false);
+      }
+    };
+    document.addEventListener("fullscreenchange", onFullscreenChange);
+    return () => {
+      document.removeEventListener("fullscreenchange", onFullscreenChange);
+      if (ownedNativeFullscreen.current && document.fullscreenElement === document.documentElement) {
+        void document.exitFullscreen().catch(() => {});
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!canvasFullscreen) return;
+    const onEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !event.defaultPrevented) closeFullscreen();
+    };
+    document.addEventListener("keydown", onEscape);
+    return () => document.removeEventListener("keydown", onEscape);
+  }, [canvasFullscreen]);
+
+  useEffect(() => {
+    if (mode !== "2d") return;
+    const frame = requestAnimationFrame(() => {
+      void fitView({ padding: 0.2, maxZoom: 1, duration: 180 });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [canvasFullscreen, mode, fitView]);
+
+  const controls = (
+    <GraphCanvasControls
+      language={props.language}
+      page={props.graph.eventPage}
+      events={props.graph.events}
+      query={props.focus?.query}
+      category={props.eventFilter.mode === "include" && props.eventFilter.categories.length === 1
+        ? props.eventFilter.categories[0] : null}
+      entityLabel={props.entityScope?.label}
+      loading={props.eventPageLoading}
+      fullscreen={canvasFullscreen}
+      onPageChange={props.onEventPageChange}
+      onOpenEvent={props.onOpenEvent}
+      onToggleFullscreen={toggleFullscreen}
+    />
+  );
+
+  const starTypesDefault = starView && !entityFilterUsed && selectedEntityTypes.size === 0;
   return (
     <div
       ref={flowContainerRef}
-      className="relative h-full min-h-0 overflow-hidden rounded-xl bg-background"
+      className={cn("h-full min-h-0 overflow-hidden bg-background",
+        canvasFullscreen ? "fixed inset-0 z-30" : "relative rounded-xl",
+        starView && "atlas-universe", props.universe2D && "atlas-universe-explore")}
+      data-graph-fullscreen={canvasFullscreen}
+      data-graph-renderer={mode === "3d" ? "universe-3d" : props.universe2D ? "universe-2d" : "atlas-2d"}
     >
+      {flatScene && <div className="atlas-universe-backdrop" aria-hidden="true"><ParticleGalaxy /></div>}
       <style>{`
         @keyframes sag-edge-dash-slow {
           from { stroke-dashoffset: 0; }
@@ -1297,79 +1375,17 @@ function ProjectGraphCanvas(props: {
           pointer-events: none;
         }
       `}</style>
-      <div className="absolute left-3 top-3 z-10 flex max-w-[calc(100%-24px)] flex-wrap items-center gap-2 rounded-xl border border-border bg-background/90 p-2 shadow-[0_10px_30px_rgba(24,36,58,0.08)] backdrop-blur">
-        <Button type="button" variant="outline" size="sm" onClick={resetGraph}>
-          {graphText(props.language, "重置", "Reset")}
-        </Button>
-        {GRAPH_SHOWCASE_BUTTONS.map((item) => (
-          <Button
-            key={item.mode}
-            type="button"
-            variant={activeGraphMode === item.mode ? "default" : "outline"}
-            size="sm"
-            onClick={() => showGraphPreset(item.mode)}
-            title={graphText(
-              props.language,
-              "不依赖问答上下文，按数据库真实关系生成精选子图",
-              "Build a curated subgraph from real project graph relations without a chat context",
-            )}
-          >
-            {graphText(props.language, item.zh, item.en)}
-          </Button>
-        ))}
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          onClick={rotateGraphShowcase}
-        >
-          {graphText(props.language, "换一批", "Shuffle")}
-        </Button>
-        {activeEventBatch ? (
-          <div className="flex h-8 items-center gap-2 rounded-md border border-amber-200 bg-amber-50 px-2 text-xs text-amber-900">
-            <span>{formatActiveEventBatchLabel(activeEventBatch, props.language, eventDisplayLimit)}</span>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className="h-6 px-2 text-xs"
-              onClick={showNextEventBatch}
-              disabled={activeEventBatch.eventIds.length <= eventDisplayLimit}
-              title={
-                activeEventBatch.eventIds.length <= eventDisplayLimit
-                  ? graphText(
-                      props.language,
-                      "当前事件已全部展示",
-                      "All events are already shown",
-                    )
-                  : undefined
-              }
-            >
-              {graphText(props.language, "下一批", "Next batch")}
-            </Button>
-          </div>
-        ) : activeShowcase && activeGraphMode !== "manual" ? (
-          <div className="flex h-8 items-center gap-2 rounded-md border border-amber-200 bg-amber-50 px-2 text-xs text-amber-900">
-            <span>{formatShowcaseEventLabel(activeShowcase, props.language, eventDisplayLimit)}</span>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className="h-6 px-2 text-xs"
-              onClick={rotateGraphShowcase}
-              title={graphText(
-                props.language,
-                "按当前模式重新挑选一批事件和实体",
-                "Pick another batch for the current mode",
-              )}
-            >
-              {graphText(props.language, "下一批", "Next batch")}
-            </Button>
-          </div>
-        ) : null}
-        <select
+      <div ref={graphToolbarRef} className="pointer-events-none absolute inset-x-3 top-3 z-20">
+      <div className="atlas-graph-toolbar pointer-events-auto flex w-fit max-w-full flex-wrap items-center gap-2 rounded-xl border border-border bg-background/90 p-2 shadow-[0_10px_30px_rgba(24,36,58,0.08)] backdrop-blur">
+        <div role="group" aria-label={graphText(props.language, "图谱视图", "Graph view")} className="flex gap-1">
+          <Button type="button" size="sm" variant={mode === "2d" ? "default" : "outline"}
+            aria-pressed={mode === "2d"} onClick={() => setMode("2d")}>2D</Button>
+          <Button type="button" size="sm" variant={mode === "3d" ? "default" : "outline"}
+            aria-pressed={mode === "3d"} onClick={() => { setSceneUnavailable(false); setMode("3d"); }}>3D</Button>
+        </div>
+        {!starView && <select
           value={layoutStyle}
-          title={graphText(props.language, "重排风格", "Layout style")}
+          aria-label={graphText(props.language, "二维布局", "2D layout")}
           className="h-8 rounded-md border border-input bg-background px-2 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring"
           onChange={(event) =>
             changeLayoutStyle(event.target.value as GraphLayoutStyle)
@@ -1384,18 +1400,26 @@ function ProjectGraphCanvas(props: {
           <option value="columns">
             {graphText(props.language, "分栏", "Columns")}
           </option>
-        </select>
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          onClick={autoLayoutCurrentGraph}
-        >
-          <RefreshCw className="h-3.5 w-3.5" />
-          {graphText(props.language, "自动重排", "Auto layout")}
-        </Button>
+        </select>}
+        {props.entityScope && (
+          <div className="flex min-w-0 items-center gap-1 rounded-lg border border-border px-2 py-1 text-xs">
+            <span className="truncate" title={props.entityScope.label}>
+              {props.entityScope.label} · {props.eventPageLoading
+                ? graphText(props.language, "正在加载关联事件", "Loading linked events")
+                : graphText(props.language, `${props.graph.eventPage?.total.toLocaleString() ?? 0} 个关联事件`,
+                  `${props.graph.eventPage?.total.toLocaleString() ?? 0} linked events`)}
+            </span>
+            <button type="button" className="shrink-0 rounded p-1 hover:bg-accent"
+              aria-label={graphText(props.language, "退出关联事件视图", "Exit linked events view")}
+              title={graphText(props.language, "退出关联事件视图", "Exit linked events view")}
+              onClick={props.onReturnFromEntity}><X size={14} /></button>
+          </div>
+        )}
+        {sceneUnavailable && <span className="text-xs text-muted-foreground" role="status">
+          {graphText(props.language, "当前设备无法使用 3D，已返回 2D。", "3D is unavailable on this device. Returned to 2D.")}
+        </span>}
       </div>
-      <div className="absolute left-3 top-[68px] z-20 w-[min(520px,calc(100%-24px))]">
+      <div className="pointer-events-auto relative mt-2 w-full max-w-[520px]">
         <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
         <input
           value={graphQuery}
@@ -1404,7 +1428,9 @@ function ProjectGraphCanvas(props: {
             setGraphQuery(nextQuery);
             setSuggestionsOpen(true);
           }}
+          onCompositionStart={() => setComposingGraphQuery(true)}
           onCompositionEnd={(event) => {
+            setComposingGraphQuery(false);
             setGraphQuery(event.currentTarget.value);
             setSuggestionsOpen(true);
           }}
@@ -1413,13 +1439,9 @@ function ProjectGraphCanvas(props: {
             if (event.nativeEvent.isComposing) {
               return;
             }
-            if (event.key === "Enter" && suggestions[0]) {
-              event.preventDefault();
-              selectSuggestion(suggestions[0]);
-              return;
-            }
             if (event.key === "Enter") {
               event.preventDefault();
+              setSuggestionsOpen(false);
               props.onSearch?.(graphQuery.trim());
             }
             if (event.key === "Escape") {
@@ -1428,12 +1450,27 @@ function ProjectGraphCanvas(props: {
           }}
           placeholder={graphText(
             props.language,
-            "搜索切片、实体或事件，支持模糊匹配",
-            "Search chunks, entities or events with fuzzy matching",
+            "搜索切片、实体或事件",
+            "Search chunks, entities or events",
           )}
-          className="h-9 w-full rounded-lg border border-input bg-background/95 pl-9 pr-3 text-sm shadow-lg outline-none backdrop-blur focus-visible:ring-2 focus-visible:ring-ring"
+          className="h-9 w-full rounded-lg border border-input bg-background/95 pl-9 pr-10 text-sm shadow-lg outline-none backdrop-blur focus-visible:ring-2 focus-visible:ring-ring"
         />
-        {suggestionsOpen && graphQuery.trim() ? (
+        {(graphQuery || props.focus?.query) && (
+          <button
+            type="button"
+            aria-label={graphText(props.language, "清除图谱搜索", "Clear graph search")}
+            title={graphText(props.language, "清除图谱搜索", "Clear graph search")}
+            className="absolute right-1 top-0.5 flex h-8 w-8 items-center justify-center rounded-lg text-muted-foreground hover:bg-accent hover:text-foreground"
+            onClick={() => {
+              setGraphQuery("");
+              setSuggestionsOpen(false);
+              props.onSearch?.("");
+            }}
+          >
+            <X className="h-4 w-4" />
+          </button>
+        )}
+        {suggestionsOpen && !composingGraphQuery && graphQuery.trim() ? (
           <div className="mt-1 max-h-72 overflow-y-auto rounded-lg border border-border bg-background p-1 shadow-xl">
             {suggestions.length > 0 ? (
               suggestions.map((suggestion) => (
@@ -1464,33 +1501,48 @@ function ProjectGraphCanvas(props: {
               <div className="px-3 py-2 text-xs text-muted-foreground">
                 {graphText(
                   props.language,
-                  "没有找到相似切片、实体或事件",
-                  "No similar chunk, entity or event found",
+                  "没有找到匹配的切片、实体或事件",
+                  "No matching chunk, entity or event found",
                 )}
               </div>
             )}
           </div>
         ) : null}
       </div>
+      </div>
       <EntityTypeFilterPanel
         language={props.language}
+        eventCategories={props.graph.eventCategories ?? []}
+        searchActive={Boolean(props.focus?.query)}
+        eventFilter={props.eventFilter}
+        onEventFilterChange={props.onEventFilterChange}
         options={filteredEntityTypeOptions}
         totalCount={entityTypeOptions.length}
-        selectedTypes={selectedEntityTypes}
+        selectedTypes={starTypesDefault ? new Set(entityTypeOptions.map((option) => option.type)) : selectedEntityTypes}
         query={entityTypeQuery}
         collapsed={entityTypeFilterCollapsed}
         onToggleCollapsed={() =>
           setEntityTypeFilterCollapsed((collapsed) => !collapsed)
         }
         onQueryChange={setEntityTypeQuery}
-        onToggleType={toggleEntityType}
-        onSelectAll={selectAllEntityTypes}
-        onClear={clearEntityTypeFilter}
+        onToggleType={(type) => {
+          setEntityFilterUsed(true);
+          if (starTypesDefault) {
+            shouldFitViewRef.current = true;
+            setSelectedNodeId(null);
+            setSelectedEntityTypes(new Set(entityTypeOptions.filter((option) => option.type !== type).map((option) => option.type)));
+          } else {
+            toggleEntityType(type);
+          }
+        }}
+        onSelectAll={() => { setEntityFilterUsed(true); selectAllEntityTypes(); }}
+        onClear={() => { setEntityFilterUsed(true); clearEntityTypeFilter(); }}
       />
+      {mode === "2d" && <div className="absolute inset-0">
       <ReactFlow<GraphNode, GraphEdge>
         className="sag-graph-flow"
-        nodes={nodes}
-        edges={edges}
+        nodes={flatScene?.nodes ?? nodes}
+        edges={flatScene ? [] : edges}
         edgeTypes={graphEdgeTypes}
         nodeTypes={graphNodeTypes}
         defaultEdgeOptions={{ zIndex: 0 }}
@@ -1509,9 +1561,22 @@ function ProjectGraphCanvas(props: {
         elementsSelectable
         proOptions={{ hideAttribution: true }}
       >
-        <Background variant={BackgroundVariant.Dots} gap={24} size={1} />
+        {!props.universe2D && <Background variant={BackgroundVariant.Dots} gap={24} size={1} />}
+        {flatScene && <ViewportPortal>
+          <svg className="atlas-universe-links" width={1} height={1} aria-hidden="true">
+            {flatScene.links.map((link) => <line
+              key={link.key}
+              data-universe-link={link.kind}
+              data-highlighted={link.highlighted}
+              x1={link.from.x * 3 + 12.5} y1={-link.from.y * 3 + 12.5}
+              x2={link.to.x * 3 + 12.5} y2={-link.to.y * 3 + 12.5}
+              vectorEffect="non-scaling-stroke"
+            />)}
+          </svg>
+        </ViewportPortal>}
         <Controls showInteractive={false} />
-        <MiniMap
+        {!props.universe2D && <MiniMap
+          style={{ bottom: 48 }}
           pannable
           zoomable
           nodeColor={(node) => {
@@ -1525,9 +1590,132 @@ function ProjectGraphCanvas(props: {
                   : "#4f46e5";
           }}
           maskColor="rgba(238,242,247,0.72)"
-        />
+        />}
       </ReactFlow>
+      </div>}
+      {mode === "2d" && <div className="atlas-orbital-tools atlas-2d-tools">{controls}</div>}
+      {mode === "2d" && props.initialLoading && (
+        <div role="status" className="pointer-events-none absolute inset-0 grid place-items-center text-sm text-muted-foreground">
+          {graphText(props.language, "正在加载图谱", "Loading graph")}
+        </div>
+      )}
+      {mode === "3d" && (
+        <SceneBoundary onUnavailable={unavailable}>
+            <ProjectGraph3D data={sceneData}
+              loadingLabel={graphText(props.language, "正在加载 3D 图谱", "Loading 3D graph")}
+              loadingData={props.initialLoading}
+              selectedId={sceneData.nodes.some(({ id }) => id === selectedNodeId) ? selectedNodeId : props.entityScope?.id ?? null}
+              camera={camera} controls={controls}
+              onUnavailable={unavailable} onClear={() => {
+                setSelectedNodeId(null);
+                props.onClearSelection();
+              }}
+              onSelect={(id) => { const node = sceneData.nodes.find((item) => item.id === id); if (node) selectGraphNode(id, node); }} />
+          {sceneData.cropped && <span className="pointer-events-none absolute bottom-12 left-3 rounded bg-background/85 px-2 py-1 text-xs text-muted-foreground">
+            {graphText(props.language, "本页部分外轨节点或关系已简化。", "Some related nodes or links on this page are simplified.")}
+          </span>}
+        </SceneBoundary>
+      )}
+      {effectiveFocus?.query && props.graph.scope === "focus" &&
+        !props.graph.events.length && !props.graph.entities.length && !props.graph.chunks.length && (
+          <p role="status" className="atlas-empty-graph">{graphText(props.language,
+            "当前搜索范围与事件类型没有匹配事件。", "No events match the current search and event type.")}</p>
+        )}
     </div>
+  );
+}
+
+function GraphCanvasControls(props: {
+  language: SupportedLanguage;
+  page?: ProjectGraphRecord["eventPage"];
+  events: ProjectGraphEventRecord[];
+  query?: string;
+  category: string | null;
+  entityLabel?: string;
+  loading: boolean;
+  fullscreen: boolean;
+  onPageChange: (page: number) => void;
+  onOpenEvent: (id: string) => void;
+  onToggleFullscreen: () => void;
+}) {
+  const [eventsOpen, setEventsOpen] = useState(false);
+  const eventListRef = useRef<HTMLDivElement>(null);
+  const eventListButton = useRef<HTMLButtonElement>(null);
+  const { page } = props;
+  const t = (zh: string, en: string) => graphText(props.language, zh, en);
+  const pageCount = page ? Math.max(1, Math.ceil(page.total / page.pageSize)) : 1;
+  const fullscreenLabel = props.fullscreen ? t("退出图谱全屏", "Exit graph fullscreen") : t("图谱全屏", "Graph fullscreen");
+
+  useEffect(() => {
+    if (!eventsOpen) return;
+    const closeOutside = (event: PointerEvent) => {
+      if (event.target instanceof Node && !eventListRef.current?.contains(event.target)) setEventsOpen(false);
+    };
+    document.addEventListener("pointerdown", closeOutside);
+    return () => document.removeEventListener("pointerdown", closeOutside);
+  }, [eventsOpen]);
+
+  return (
+    <>
+      {page && (
+        <div role="group" className="atlas-graph-page-controls" aria-label={t("图谱事件分页", "Graph event pages")}
+          aria-busy={props.loading || undefined}>
+          <button type="button" aria-label={t("上一批事件", "Previous batch")} title={t("上一批事件", "Previous batch")}
+            disabled={props.loading || page.page <= 1}
+            onClick={() => props.onPageChange(page.page - 1)}><ChevronLeft size={15} /></button>
+          <div ref={eventListRef} className="relative"
+            onKeyDown={(event) => {
+              if (event.key !== "Escape" || !eventsOpen) return;
+              event.preventDefault();
+              event.stopPropagation();
+              setEventsOpen(false);
+              eventListButton.current?.focus();
+            }}>
+            <button ref={eventListButton} type="button" className="atlas-graph-page-counter"
+              aria-label={t("查看本批事件", "View events in this batch")}
+              title={t("查看本批事件", "View events in this batch")}
+              aria-expanded={eventsOpen}
+              onClick={() => setEventsOpen((open) => !open)}>
+              <List size={13} aria-hidden="true" />
+              <span aria-live="polite">{page.page} / {pageCount}</span>
+            </button>
+            {eventsOpen && (
+              <section className="atlas-graph-event-popover" aria-label={t("本批事件", "Events in this batch")}>
+                <div className="border-b border-border px-3 py-2">
+                  <div className="text-xs font-semibold text-foreground">{t("本批事件", "Events in this batch")}</div>
+                  <div className="mt-1 text-[11px] text-muted-foreground">
+                    {[props.entityLabel || props.query,
+                      props.category === "" ? t("未分类", "Uncategorized") : props.category,
+                      t(`共 ${page.total.toLocaleString()} 个事件`, `${page.total.toLocaleString()} events`),
+                    ].filter(Boolean).join(" · ")}
+                  </div>
+                </div>
+                <div className="max-h-[min(45dvh,18rem)] overflow-y-auto p-1">
+                  {props.events.map((event) => (
+                    <button key={event.id} type="button" className="atlas-graph-event-choice" disabled={props.loading}
+                      data-graph-page-event={event.id}
+                      onClick={() => {
+                        setEventsOpen(false);
+                        props.onOpenEvent(event.id);
+                      }}>
+                      {event.title}
+                    </button>
+                  ))}
+                  {props.events.length === 0 && <p className="px-2 py-3 text-xs text-muted-foreground">{t("没有匹配事件", "No matching events")}</p>}
+                </div>
+              </section>
+            )}
+          </div>
+          <button type="button" aria-label={t("下一批事件", "Next batch")} title={t("下一批事件", "Next batch")}
+            disabled={props.loading || page.page >= pageCount}
+            onClick={() => props.onPageChange(page.page + 1)}><ChevronRight size={15} /></button>
+        </div>
+      )}
+      <button type="button" aria-label={fullscreenLabel} title={fullscreenLabel} aria-pressed={props.fullscreen}
+        onClick={props.onToggleFullscreen}>
+        {props.fullscreen ? <Minimize size={15} /> : <Maximize size={15} />}
+      </button>
+    </>
   );
 }
 
@@ -1535,13 +1723,14 @@ function RichGraphNode({ data }: NodeProps<GraphNode>) {
   const nodeData = data as GraphNodeData;
   const isQuestion = nodeData.kind === "question";
   return (
-    <div className="sag-rich-graph-node" title={nodeData.label}>
+    <div className="sag-rich-graph-node" title={[nodeData.label, nodeData.category].filter(Boolean).join(" · ")}>
       <Handle
         type="target"
         position={Position.Top}
         isConnectable={false}
         className="sag-rich-graph-handle"
       />
+      <div className="atlas-2d-node-content">
       <div
         className={cn(
           "sag-rich-graph-label",
@@ -1551,6 +1740,8 @@ function RichGraphNode({ data }: NodeProps<GraphNode>) {
         )}
       >
         <RichTextFragment text={nodeData.label} />
+      </div>
+      {nodeData.kind === "event" && nodeData.category && <span className="atlas-2d-event-category" data-event-category="">{nodeData.category}</span>}
       </div>
       <Handle
         type="source"
@@ -1562,56 +1753,20 @@ function RichGraphNode({ data }: NodeProps<GraphNode>) {
   );
 }
 
+function UniverseGraphNode({ data }: NodeProps<GraphNode>) {
+  return (
+    <div className="atlas-universe-node" data-kind={data.kind} title={[data.label, data.category].filter(Boolean).join(" · ")}>
+      <span className="atlas-universe-star" aria-hidden="true" />
+      <span className="atlas-universe-label" data-kind={data.kind} data-visible={data.showLabel} data-side={data.labelSide}>
+        {data.category && <small data-event-category="">{data.category}</small>}
+        <strong>{data.label}</strong>
+      </span>
+    </div>
+  );
+}
+
 function graphText(language: SupportedLanguage, zh: string, en: string) {
   return language === "en" ? en : zh;
-}
-
-function formatActiveEventBatchLabel(
-  batch: ActiveEventBatch,
-  language: SupportedLanguage,
-  displayLimit: number,
-) {
-  const total = batch.eventIds.length;
-  const start = total === 0 ? 0 : batch.offset + 1;
-  const end = Math.min(total, batch.offset + displayLimit);
-  const zhPrefix = batch.kind === "focus" ? "当前搜索" : "实体";
-  const enPrefix = batch.kind === "focus" ? "Search" : "Entity";
-  return graphText(
-    language,
-    `${zhPrefix} · 展示事件 ${start}-${end}/${total} 个`,
-    `${enPrefix} · showing events ${start}-${end}/${total}`,
-  );
-}
-
-function formatShowcaseEventLabel(
-  showcase: GraphShowcase,
-  language: SupportedLanguage,
-  displayLimit: number,
-) {
-  const total = showcase.eventIds.length;
-  const start = total === 0 ? 0 : 1;
-  const end = Math.min(total, displayLimit);
-  const zhPrefix =
-    showcase.mode === "events"
-      ? "高关联事件"
-      : showcase.mode === "frequency"
-        ? "高频化工品"
-        : showcase.mode === "relations"
-          ? "产业链关系"
-          : "知识总览";
-  const enPrefix =
-    showcase.mode === "events"
-      ? "Key events"
-      : showcase.mode === "frequency"
-        ? "Core chemicals"
-        : showcase.mode === "relations"
-          ? "Industry relations"
-          : "Overview";
-  return graphText(
-    language,
-    `${zhPrefix} · 展示事件 ${start}-${end}/${total} 个`,
-    `${enPrefix} · showing events ${start}-${end}/${total}`,
-  );
 }
 
 function BusEdge({
@@ -1691,14 +1846,6 @@ function buildOrthogonalPath(points: Array<[number, number]>) {
 
 function roundPathNumber(value: number) {
   return Math.round(value * 10) / 10;
-}
-
-function normalizeGraphLayoutStyle(value: unknown): GraphLayoutStyle {
-  return value === "entity_inner" ||
-    value === "columns" ||
-    value === "search_layers"
-    ? value
-    : "search_layers";
 }
 
 function getGraphEventDisplayLimit(layoutStyle: GraphLayoutStyle) {
@@ -2093,6 +2240,7 @@ function buildVisibleGraph(input: {
         id: event.id,
         label: event.title,
         kind: "event",
+        category: event.category?.trim() || undefined,
         expanded: input.expandedEventIds.has(event.id),
         x: position.x,
         y: position.y,
@@ -2192,7 +2340,6 @@ function buildVisibleGraph(input: {
   });
 }
 
-
 function buildVisibleEventEntityPairs(input: {
   edges: ProjectGraphRecord["edges"];
   eventIds: string[];
@@ -2260,7 +2407,6 @@ function graphNodeSize(node: GraphNode) {
     height: node.height ?? measured?.height ?? (data.kind === "question" ? 72 : NODE_HEIGHT),
   };
 }
-
 
 function getGraphNodesBounds(nodes: GraphNode[]) {
   const firstNode = nodes[0];
@@ -2401,6 +2547,7 @@ function createGraphNode(input: {
   y: number;
   root?: boolean;
   entityType?: string | null;
+  category?: string;
 }): GraphNode {
   const nodeWidth =
     input.kind === "question"
@@ -2430,6 +2577,7 @@ function createGraphNode(input: {
       expanded: input.expanded,
       entityType,
       entityTypeColor,
+      category: input.category,
     },
     style: {
       width: nodeWidth,
@@ -2930,7 +3078,6 @@ function buildColumnFocusedPositionMap(
   return positions;
 }
 
-
 function buildCircularPositionMap(graph: ProjectGraphRecord) {
   const positions = new Map<string, GraphPosition>();
   const entities = orderEntitiesByTypeCluster(graph.entities);
@@ -3402,15 +3549,7 @@ function graphMatchScore(label: string, normalizedQuery: string): number {
   if (normalizedLabel.includes(normalizedQuery)) {
     return 90 - Math.min(20, normalizedLabel.length - normalizedQuery.length);
   }
-  if (normalizedQuery.includes(normalizedLabel)) return 82;
-  const similarity = trigramSimilarity(normalizedLabel, normalizedQuery);
-  if (similarity >= 0.18) return Math.round(similarity * 70);
-  return isSubsequence(normalizedQuery, normalizedLabel)
-    ? Math.max(
-        10,
-        Math.round((normalizedQuery.length / normalizedLabel.length) * 45),
-      )
-    : 0;
+  return 0;
 }
 
 function normalizeGraphText(value: string): string {
@@ -3420,36 +3559,6 @@ function normalizeGraphText(value: string): string {
     .replace(/[\s\p{P}\p{S}]+/gu, "");
 }
 
-function trigramSimilarity(left: string, right: string): number {
-  if (left.length < 2 || right.length < 2) return 0;
-  const leftParts = ngrams(left, Math.min(3, left.length));
-  const rightParts = ngrams(right, Math.min(3, right.length));
-  let intersection = 0;
-  for (const part of leftParts) {
-    if (rightParts.has(part)) intersection += 1;
-  }
-  return (
-    intersection / Math.max(1, leftParts.size + rightParts.size - intersection)
-  );
-}
-
-function ngrams(value: string, size: number): Set<string> {
-  const parts = new Set<string>();
-  for (let index = 0; index <= value.length - size; index += 1) {
-    parts.add(value.slice(index, index + size));
-  }
-  return parts;
-}
-
-function isSubsequence(needle: string, haystack: string): boolean {
-  let index = 0;
-  for (const character of haystack) {
-    if (character === needle[index]) index += 1;
-    if (index >= needle.length) return true;
-  }
-  return false;
-}
-
 const ENTITY_TYPE_FILTER_PANEL_TOP = 116;
 const ENTITY_TYPE_FILTER_PANEL_Z_INDEX = 12;
 const ENTITY_TYPE_FILTER_PANEL_WIDTH = 196;
@@ -3457,6 +3566,10 @@ const ENTITY_TYPE_FILTER_PANEL_COLLAPSED_WIDTH = 176;
 
 function EntityTypeFilterPanel(props: {
   language: SupportedLanguage;
+  eventCategories: Array<{ category: string; count: number }>;
+  searchActive: boolean;
+  eventFilter: ProjectGraphEventFilter;
+  onEventFilterChange: (filter: ProjectGraphEventFilter) => void;
   options: EntityTypeOption[];
   totalCount: number;
   selectedTypes: Set<string>;
@@ -3468,9 +3581,31 @@ function EntityTypeFilterPanel(props: {
   onSelectAll: () => void;
   onClear: () => void;
 }) {
-  const activeCount = props.options.filter(
-    (option) => props.selectedTypes.has(option.type) || option.visibleCount > 0,
-  ).length;
+  const [filterView, setFilterView] = useState<"event" | "entity">("event");
+  const [eventQuery, setEventQuery] = useState("");
+  const filterCategories = new Set(props.eventFilter.categories);
+  const listedCategories = new Set(props.eventCategories.map(({ category }) => category));
+  const eventCategoryOptions = [
+    ...props.eventCategories,
+    ...props.eventFilter.categories.filter((category) => !listedCategories.has(category))
+      .map((category) => ({ category, count: 0 })),
+  ];
+  const showingAllEventTypes = props.eventFilter.mode === "exclude" && filterCategories.size === 0;
+  const isEventTypeChecked = (category: string) => filterCategories.has(category) === (props.eventFilter.mode === "include");
+  function toggleEventType(category: string) {
+    if (filterCategories.has(category)) filterCategories.delete(category);
+    else filterCategories.add(category);
+    props.onEventFilterChange({ mode: props.eventFilter.mode, categories: [...filterCategories] });
+  }
+  const showingEvents = filterView === "event";
+  const entityCount = props.options.filter((option) =>
+    props.selectedTypes.has(option.type) || option.visibleCount > 0).length;
+  const countLabel = showingEvents
+    ? String(eventCategoryOptions.length)
+    : `${entityCount}/${props.totalCount}`;
+  const visibleEventCategories = eventCategoryOptions.map(({ category, count }) => ({
+    category, count, label: category || graphText(props.language, "未分类", "Uncategorized"),
+  })).filter(({ label }) => normalizeGraphText(label).includes(normalizeGraphText(eventQuery)));
 
   if (props.collapsed) {
     return (
@@ -3490,20 +3625,20 @@ function EntityTypeFilterPanel(props: {
           onClick={props.onToggleCollapsed}
           title={graphText(
             props.language,
-            "展开实体类型筛选",
-            "Expand entity type filter",
+            "展开类型筛选",
+            "Expand type filters",
           )}
         >
           <span className="min-w-0 truncate text-xs font-semibold text-foreground">
             {graphText(
               props.language,
-              "当前画布实体类型",
-              "Current canvas entity types",
+              "类型筛选",
+              "Type filters",
             )}
           </span>
           <span className="flex shrink-0 items-center gap-1 text-[11px] text-muted-foreground">
             <span className="rounded-full bg-muted px-2 py-0.5">
-              {activeCount}/{props.totalCount}
+              {countLabel}
             </span>
             <span aria-hidden="true">▾</span>
           </span>
@@ -3531,15 +3666,15 @@ function EntityTypeFilterPanel(props: {
             onClick={props.onToggleCollapsed}
             title={graphText(
               props.language,
-              "收起实体类型筛选",
-              "Collapse entity type filter",
+              "收起类型筛选",
+              "Collapse type filters",
             )}
           >
             <span className="truncate">
               {graphText(
                 props.language,
-                "当前画布实体类型",
-                "Current canvas entity types",
+                "类型筛选",
+                "Type filters",
               )}
             </span>
             <span
@@ -3549,91 +3684,91 @@ function EntityTypeFilterPanel(props: {
               ▴
             </span>
           </button>
-          <div className="mt-0.5 text-[10px] leading-snug text-muted-foreground">
-            {graphText(
-              props.language,
-              "未勾选类型时不显示实体；单击事件展开关联实体，双击事件收起",
-              "No entity types selected: hide entities; single-click events to reveal related entities, double-click to collapse",
-            )}
-          </div>
         </div>
-        <span className="shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
-          {activeCount}/{props.totalCount}
-        </span>
+      </div>
+      <div role="group" aria-label={graphText(props.language, "类型筛选", "Type filters")} className="mb-2 grid grid-cols-2 gap-1">
+        <Button size="sm" type="button" variant={showingEvents ? "default" : "outline"}
+          aria-pressed={showingEvents} onClick={() => setFilterView("event")}>
+          {graphText(props.language, "事件类型", "Event types")}
+        </Button>
+        <Button size="sm" type="button" variant={showingEvents ? "outline" : "default"}
+          aria-pressed={!showingEvents} onClick={() => setFilterView("entity")}>
+          {graphText(props.language, "实体类型", "Entity types")}
+        </Button>
       </div>
       <div className="space-y-2">
         <input
-          value={props.query}
-          onChange={(event) => props.onQueryChange(event.target.value)}
-          placeholder={graphText(
-            props.language,
-            "筛选当前画布类型",
-            "Filter current types",
-          )}
+          value={showingEvents ? eventQuery : props.query}
+          onChange={(event) => showingEvents ? setEventQuery(event.target.value) : props.onQueryChange(event.target.value)}
+          placeholder={showingEvents
+            ? graphText(props.language, "筛选事件类型", "Filter event types")
+            : graphText(props.language, "筛选当前画布类型", "Filter current types")}
           className="h-7 w-full rounded-lg border border-input bg-background/95 px-2 text-[11px] outline-none focus-visible:ring-2 focus-visible:ring-ring"
         />
         <div className="flex gap-1.5">
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={props.onSelectAll}
-          >
+          <Button type="button" variant="outline" size="sm"
+            aria-pressed={showingEvents ? showingAllEventTypes : undefined}
+            onClick={showingEvents ? () => props.onEventFilterChange({ mode: "exclude", categories: [] }) : props.onSelectAll}>
             {graphText(props.language, "显示全部", "Show all")}
           </Button>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={props.onClear}
-          >
+          <Button type="button" variant="outline" size="sm"
+            onClick={showingEvents ? () => props.onEventFilterChange({ mode: "include", categories: [] }) : props.onClear}>
             {graphText(props.language, "清空", "Clear")}
           </Button>
         </div>
+        {showingEvents && props.searchActive && (
+          <p className="px-1 text-[11px] text-muted-foreground">
+            {graphText(props.language, "数量按当前搜索统计", "Counts reflect the current search")}
+          </p>
+        )}
       </div>
-      <div className="mt-2 max-h-64 space-y-0.5 overflow-y-auto pr-0.5">
-        {props.options.length > 0 ? (
-          props.options.map((option) => {
-            const checked =
-              props.selectedTypes.has(option.type) || option.visibleCount > 0;
-            return (
-              <label
-                key={option.type}
-                className="flex cursor-pointer items-center justify-between gap-1.5 rounded-lg px-1.5 py-1.5 text-xs hover:bg-accent"
-              >
-                <span className="flex min-w-0 items-center gap-1.5">
-                  <input
-                    type="checkbox"
-                    checked={checked}
-                    onChange={() => props.onToggleType(option.type)}
-                    className="h-3.5 w-3.5 shrink-0 rounded border-input"
-                    style={{ accentColor: entityTypeDotColor(option.type) }}
-                  />
-                  <span
-                    className="h-2 w-2 shrink-0 rounded-full"
-                    style={{ backgroundColor: entityTypeDotColor(option.type) }}
-                  />
-                  <span className="truncate" title={option.label}>
-                    <RichTextFragment text={option.label} />
-                  </span>
-                </span>
-                <span className="ml-1 shrink-0 text-[11px] text-muted-foreground">
-                  {option.visibleCount}/{option.totalCount}
-                </span>
-              </label>
-            );
-          })
-        ) : (
+      <div className="mt-2 max-h-[min(45dvh,16rem)] space-y-0.5 overflow-y-auto pr-0.5">
+        {showingEvents
+          ? visibleEventCategories.map(({ category, count, label }) => (
+            <GraphTypeFilterRow key={category} label={label} colorKey={category}
+              count={count.toLocaleString()} checked={isEventTypeChecked(category)}
+              highlight={props.eventFilter.mode === "include"} onChange={() => toggleEventType(category)} />
+          ))
+          : props.options.map((option) => (
+            <GraphTypeFilterRow key={option.type} label={option.label} colorKey={option.type}
+              count={`${option.visibleCount}/${option.totalCount}`}
+              checked={props.selectedTypes.has(option.type) || option.visibleCount > 0}
+              onChange={() => props.onToggleType(option.type)} />
+          ))}
+        {(showingEvents ? visibleEventCategories.length === 0 : props.options.length === 0) && (
           <div className="rounded-lg bg-muted/50 px-2 py-1.5 text-[11px] text-muted-foreground">
-            {graphText(
-              props.language,
-              "当前画布没有匹配的实体类型",
-              "No matching entity types in current canvas",
-            )}
+            {showingEvents
+              ? graphText(props.language, "没有匹配的事件类型", "No matching event types")
+              : graphText(props.language, "当前画布没有匹配的实体类型", "No matching entity types in current canvas")}
           </div>
         )}
       </div>
     </div>
+  );
+}
+
+function GraphTypeFilterRow(props: {
+  label: string;
+  colorKey: string;
+  count: string;
+  checked: boolean;
+  highlight?: boolean;
+  onChange: () => void;
+}) {
+  const color = entityTypeDotColor(props.colorKey);
+  return (
+    <label className={cn(
+      "flex cursor-pointer items-center justify-between gap-1.5 rounded-lg px-1.5 py-1.5 text-xs hover:bg-accent",
+      props.highlight && props.checked && "bg-accent",
+    )}>
+      <span className="flex min-w-0 items-center gap-1.5">
+        <input type="checkbox" checked={props.checked} onChange={props.onChange}
+          className="h-3.5 w-3.5 shrink-0 rounded border-input" style={{ accentColor: color }} />
+        <span aria-hidden="true" className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: color }} />
+        <span className="truncate" title={props.label}><RichTextFragment text={props.label} /></span>
+      </span>
+      <span className="ml-1 shrink-0 text-[11px] tabular-nums text-muted-foreground">{props.count}</span>
+    </label>
   );
 }
 
@@ -3707,697 +3842,4 @@ function buildSelectedEntityTypes(
     if (entity) types.add(normalizeEntityType(entity.type));
   }
   return types;
-}
-
-function randomGraphShowcaseMode(): GraphShowcaseMode {
-  return (
-    DEFAULT_GRAPH_SHOWCASE_MODES[
-      Math.floor(Math.random() * DEFAULT_GRAPH_SHOWCASE_MODES.length)
-    ] ?? "frequency"
-  );
-}
-
-function buildGraphShowcase(input: {
-  graph: ProjectGraphRecord;
-  mode: GraphShowcaseMode;
-  seed: number;
-  language: SupportedLanguage;
-}): GraphShowcase {
-  const graphIndex = indexProjectGraph(input.graph);
-  const chemicalEntities = input.graph.entities
-    .filter((entity) => isChemicalGraphEntity(entity))
-    .sort(compareEntities);
-
-  if (chemicalEntities.length === 0) {
-    return buildFallbackShowcase(input.graph, input.mode, input.language);
-  }
-
-  if (input.mode === "relations") {
-    return buildFrequencyShowcase({ ...input, graphIndex, chemicalEntities });
-  }
-  if (input.mode === "events") {
-    return buildEventShowcase({ ...input, graphIndex, chemicalEntities });
-  }
-  if (input.mode === "frequency") {
-    return buildFrequencyShowcase({ ...input, graphIndex, chemicalEntities });
-  }
-  return buildOverviewShowcase({ ...input, graphIndex, chemicalEntities });
-}
-
-type GraphIndex = {
-  entityById: Map<string, ProjectGraphEntityRecord>;
-  eventById: Map<string, ProjectGraphEventRecord>;
-  entityIdsByEventId: Map<string, string[]>;
-  eventIdsByEntityId: Map<string, string[]>;
-};
-
-function indexProjectGraph(graph: ProjectGraphRecord): GraphIndex {
-  const entityById = new Map(
-    graph.entities.map((entity) => [entity.id, entity]),
-  );
-  const eventById = new Map(graph.events.map((event) => [event.id, event]));
-  const entityIdsByEventId = new Map<string, string[]>();
-  const eventIdsByEntityId = new Map<string, string[]>();
-
-  const linkEntityToEvent = (entityId: string, eventId: string) => {
-    if (!entityId || !eventId || !eventById.has(eventId) || !entityById.has(entityId)) return;
-    const entityIds = entityIdsByEventId.get(eventId) ?? [];
-    entityIds.push(entityId);
-    entityIdsByEventId.set(eventId, entityIds);
-
-    const eventIds = eventIdsByEntityId.get(entityId) ?? [];
-    eventIds.push(eventId);
-    eventIdsByEntityId.set(entityId, eventIds);
-  };
-
-  for (const edge of graph.edges) {
-    linkEntityToEvent(edge.entityId, edge.eventId);
-  }
-  for (const event of graph.events) {
-    for (const entityId of event.entityIds ?? []) {
-      linkEntityToEvent(entityId, event.id);
-    }
-  }
-
-  for (const [eventId, entityIds] of entityIdsByEventId.entries()) {
-    entityIdsByEventId.set(
-      eventId,
-      uniqueStrings(entityIds).sort((a, b) =>
-        compareEntities(entityById.get(a), entityById.get(b)),
-      ),
-    );
-  }
-  for (const [entityId, eventIds] of eventIdsByEntityId.entries()) {
-    eventIdsByEntityId.set(
-      entityId,
-      uniqueStrings(eventIds).sort((a, b) =>
-        compareEvents(eventById.get(a), eventById.get(b)),
-      ),
-    );
-  }
-
-  return { entityById, eventById, entityIdsByEventId, eventIdsByEntityId };
-}
-
-function buildOverviewShowcase(input: {
-  graph: ProjectGraphRecord;
-  graphIndex: GraphIndex;
-  chemicalEntities: ProjectGraphEntityRecord[];
-  mode: GraphShowcaseMode;
-  seed: number;
-  language: SupportedLanguage;
-}): GraphShowcase {
-  const pair = pickCoEventPair(input);
-  const anchorEntityIds = new Set<string>();
-  const candidateEventIds = new Set<string>();
-
-  if (pair) {
-    for (const entityId of pair.entityIds) anchorEntityIds.add(entityId);
-    for (const eventId of pair.eventIds.slice(0, 8))
-      candidateEventIds.add(eventId);
-  }
-
-  for (const entity of seededShuffle(
-    input.chemicalEntities.slice(
-      0,
-      Math.min(24, input.chemicalEntities.length),
-    ),
-    input.seed + 11,
-  ).slice(0, 8)) {
-    anchorEntityIds.add(entity.id);
-    for (const eventId of (
-      input.graphIndex.eventIdsByEntityId.get(entity.id) ?? []
-    ).slice(0, 4)) {
-      candidateEventIds.add(eventId);
-    }
-  }
-
-  const eventIds = rankShowcaseEvents(
-    [...candidateEventIds],
-    input.graphIndex,
-    anchorEntityIds,
-  ).slice(0, SHOWCASE_EVENT_LIMIT);
-  const entityIds = collectShowcaseEntities({
-    eventIds,
-    anchorEntityIds,
-    graphIndex: input.graphIndex,
-    limit: SHOWCASE_ENTITY_LIMIT,
-    includeRelatedEntityLimit: 8,
-  });
-
-  const anchorNames = [...anchorEntityIds]
-    .map((entityId) => input.graphIndex.entityById.get(entityId)?.name)
-    .filter(Boolean)
-    .slice(0, 3) as string[];
-  return {
-    mode: "overview",
-    title: graphText(
-      input.language,
-      `精选知识总览 · ${anchorNames.join("、") || "核心化工品"}`,
-      `Curated overview · ${anchorNames.join(", ") || "core chemicals"}`,
-    ),
-    entityIds,
-    eventIds,
-    linkedNodeIds: uniqueStrings([
-      ...(pair?.entityIds ?? []),
-      ...eventIds.slice(0, 4),
-      ...entityIds.slice(0, 4),
-    ]),
-  };
-}
-
-function buildFrequencyShowcase(input: {
-  graph: ProjectGraphRecord;
-  graphIndex: GraphIndex;
-  chemicalEntities: ProjectGraphEntityRecord[];
-  mode: GraphShowcaseMode;
-  seed: number;
-  language: SupportedLanguage;
-}): GraphShowcase {
-  const anchors = seededShuffle(
-    input.chemicalEntities.slice(
-      0,
-      Math.min(SHOWCASE_TOP_CANDIDATE_LIMIT, input.chemicalEntities.length),
-    ),
-    input.seed + 23,
-  )
-    .slice(0, 9)
-    .sort(compareEntities);
-  const anchorEntityIds = new Set(anchors.map((entity) => entity.id));
-  const candidateEventIds = new Set<string>();
-  for (const entity of anchors) {
-    for (const eventId of (
-      input.graphIndex.eventIdsByEntityId.get(entity.id) ?? []
-    ).slice(0, 6)) {
-      candidateEventIds.add(eventId);
-    }
-  }
-  const eventIds = rankShowcaseEvents(
-    [...candidateEventIds],
-    input.graphIndex,
-    anchorEntityIds,
-  ).slice(0, 10);
-  const entityIds = collectShowcaseEntities({
-    eventIds,
-    anchorEntityIds,
-    graphIndex: input.graphIndex,
-    limit: SHOWCASE_ENTITY_LIMIT,
-    includeRelatedEntityLimit: 6,
-  });
-  return {
-    mode: "frequency",
-    title: graphText(
-      input.language,
-      `高频化工品 · ${anchors
-        .slice(0, 3)
-        .map((entity) => entity.name)
-        .join("、")}`,
-      `Core chemicals · ${anchors
-        .slice(0, 3)
-        .map((entity) => entity.name)
-        .join(", ")}`,
-    ),
-    entityIds,
-    eventIds,
-    linkedNodeIds: uniqueStrings([
-      ...anchors.slice(0, 4).map((entity) => entity.id),
-      ...eventIds.slice(0, 3),
-    ]),
-  };
-}
-
-function buildRelationShowcase(input: {
-  graph: ProjectGraphRecord;
-  graphIndex: GraphIndex;
-  chemicalEntities: ProjectGraphEntityRecord[];
-  mode: GraphShowcaseMode;
-  seed: number;
-  language: SupportedLanguage;
-}): GraphShowcase {
-  const pair = pickCoEventPair(input);
-  if (!pair) {
-    return buildFrequencyShowcase(input);
-  }
-
-  const anchorEntityIds = new Set(pair.entityIds);
-  const eventIds = pair.eventIds.slice(0, Math.min(10, SHOWCASE_EVENT_LIMIT));
-  const entityIds = collectShowcaseEntities({
-    eventIds,
-    anchorEntityIds,
-    graphIndex: input.graphIndex,
-    limit: 30,
-    includeRelatedEntityLimit: 4,
-  });
-  const [leftName, rightName] = pair.entityIds.map(
-    (entityId) => input.graphIndex.entityById.get(entityId)?.name ?? "",
-  );
-  return {
-    mode: "relations",
-    title: graphText(
-      input.language,
-      `产业链关系 · ${leftName} ↔ ${rightName}（共同事件 ${pair.sharedEventCount} 个）`,
-      `Co-event pair · ${leftName} ↔ ${rightName} (${pair.sharedEventCount} shared events)`,
-    ),
-    entityIds,
-    eventIds,
-    linkedNodeIds: uniqueStrings([...pair.entityIds, ...eventIds.slice(0, 4)]),
-  };
-}
-
-function buildEventShowcase(input: {
-  graph: ProjectGraphRecord;
-  graphIndex: GraphIndex;
-  chemicalEntities: ProjectGraphEntityRecord[];
-  mode: GraphShowcaseMode;
-  seed: number;
-  language: SupportedLanguage;
-}): GraphShowcase {
-  const chemicalEntityIdSet = new Set(
-    input.chemicalEntities.map((entity) => entity.id),
-  );
-  const eventCandidates = input.graph.events
-    .map((event) => {
-      const entityIds = input.graphIndex.entityIdsByEventId.get(event.id) ?? [];
-      const chemicalCount = entityIds.filter((entityId) =>
-        chemicalEntityIdSet.has(entityId),
-      ).length;
-      const score =
-        chemicalCount * 6 + entityIds.length * 2 - event.rank * 0.02;
-      return { event, score, chemicalCount, entityCount: entityIds.length };
-    })
-    .filter((candidate) => candidate.chemicalCount > 0)
-    .sort(
-      (left, right) =>
-        right.score - left.score ||
-        right.chemicalCount - left.chemicalCount ||
-        right.entityCount - left.entityCount ||
-        compareEvents(left.event, right.event),
-    );
-
-  const selectedEvents = seededShuffle(
-    eventCandidates.slice(0, Math.min(16, eventCandidates.length)),
-    input.seed + 41,
-  )
-    .slice(0, 6)
-    .sort((left, right) => compareEvents(left.event, right.event));
-  const eventIds = selectedEvents.map((candidate) => candidate.event.id);
-  const anchorEntityIds = new Set<string>();
-  for (const eventId of eventIds) {
-    for (const entityId of input.graphIndex.entityIdsByEventId.get(eventId) ??
-      []) {
-      const entity = input.graphIndex.entityById.get(entityId);
-      if (entity && isChemicalGraphEntity(entity))
-        anchorEntityIds.add(entityId);
-    }
-  }
-  const entityIds = collectShowcaseEntities({
-    eventIds,
-    anchorEntityIds,
-    graphIndex: input.graphIndex,
-    limit: SHOWCASE_ENTITY_LIMIT,
-    includeRelatedEntityLimit: 10,
-  });
-  const firstEventTitle = truncateGraphLabel(
-    selectedEvents[0]?.event.title ?? "核心事件",
-    18,
-  );
-  return {
-    mode: "events",
-    title: graphText(
-      input.language,
-      `高关联事件视角 · ${firstEventTitle}`,
-      `Key-event view · ${firstEventTitle}`,
-    ),
-    entityIds,
-    eventIds,
-    linkedNodeIds: uniqueStrings([
-      ...eventIds.slice(0, 5),
-      ...entityIds.slice(0, 5),
-    ]),
-  };
-}
-
-type CoEventPairCandidate = {
-  entityIds: [string, string];
-  eventIds: string[];
-  sharedEventCount: number;
-  score: number;
-};
-
-function pickCoEventPair(input: {
-  graph: ProjectGraphRecord;
-  graphIndex: GraphIndex;
-  chemicalEntities: ProjectGraphEntityRecord[];
-  seed: number;
-}) {
-  const candidates = buildCoEventPairCandidates(input);
-  if (candidates.length === 0) return null;
-  return seededShuffle(
-    candidates.slice(
-      0,
-      Math.min(SHOWCASE_TOP_CANDIDATE_LIMIT, candidates.length),
-    ),
-    input.seed + 53,
-  )[0];
-}
-
-function buildCoEventPairCandidates(input: {
-  graph: ProjectGraphRecord;
-  graphIndex: GraphIndex;
-  chemicalEntities: ProjectGraphEntityRecord[];
-}): CoEventPairCandidate[] {
-  const chemicalEntityIdSet = new Set(
-    input.chemicalEntities.map((entity) => entity.id),
-  );
-  const pairEventIds = new Map<string, Set<string>>();
-
-  for (const event of input.graph.events) {
-    const chemicalIds = uniqueStrings(
-      (input.graphIndex.entityIdsByEventId.get(event.id) ?? []).filter(
-        (entityId) => chemicalEntityIdSet.has(entityId),
-      ),
-    )
-      .sort((left, right) =>
-        compareEntities(
-          input.graphIndex.entityById.get(left),
-          input.graphIndex.entityById.get(right),
-        ),
-      )
-      .slice(0, 10);
-    for (let leftIndex = 0; leftIndex < chemicalIds.length; leftIndex += 1) {
-      for (
-        let rightIndex = leftIndex + 1;
-        rightIndex < chemicalIds.length;
-        rightIndex += 1
-      ) {
-        const leftId = chemicalIds[leftIndex];
-        const rightId = chemicalIds[rightIndex];
-        const key =
-          leftId < rightId
-            ? `${leftId}|||${rightId}`
-            : `${rightId}|||${leftId}`;
-        const current = pairEventIds.get(key) ?? new Set<string>();
-        current.add(event.id);
-        pairEventIds.set(key, current);
-      }
-    }
-  }
-
-  return [...pairEventIds.entries()]
-    .map(([key, eventIdSet]) => {
-      const [leftId, rightId] = key.split("|||") as [string, string];
-      const left = input.graphIndex.entityById.get(leftId);
-      const right = input.graphIndex.entityById.get(rightId);
-      const eventIds = rankShowcaseEvents(
-        [...eventIdSet],
-        input.graphIndex,
-        new Set([leftId, rightId]),
-      );
-      const sharedEventCount = eventIds.length;
-      return {
-        entityIds: [leftId, rightId] as [string, string],
-        eventIds,
-        sharedEventCount,
-        score:
-          sharedEventCount * 100 +
-          (left?.eventCount ?? 0) +
-          (right?.eventCount ?? 0) -
-          averageEventRank(eventIds, input.graphIndex) * 0.05,
-      };
-    })
-    .filter((candidate) => candidate.sharedEventCount > 0)
-    .sort((left, right) => right.score - left.score);
-}
-
-function rankShowcaseEvents(
-  eventIds: string[],
-  graphIndex: GraphIndex,
-  anchorEntityIds: Set<string>,
-) {
-  return uniqueStrings(eventIds).sort((leftId, rightId) => {
-    const leftEvent = graphIndex.eventById.get(leftId);
-    const rightEvent = graphIndex.eventById.get(rightId);
-    return (
-      scoreShowcaseEvent(rightId, graphIndex, anchorEntityIds) -
-        scoreShowcaseEvent(leftId, graphIndex, anchorEntityIds) ||
-      compareEvents(leftEvent, rightEvent)
-    );
-  });
-}
-
-function scoreShowcaseEvent(
-  eventId: string,
-  graphIndex: GraphIndex,
-  anchorEntityIds: Set<string>,
-) {
-  const entityIds = graphIndex.entityIdsByEventId.get(eventId) ?? [];
-  const anchorHits = entityIds.filter((entityId) =>
-    anchorEntityIds.has(entityId),
-  ).length;
-  const chemicalHits = entityIds.filter((entityId) => {
-    const entity = graphIndex.entityById.get(entityId);
-    return entity ? isChemicalGraphEntity(entity) : false;
-  }).length;
-  const event = graphIndex.eventById.get(eventId);
-  return (
-    anchorHits * 40 +
-    chemicalHits * 8 +
-    entityIds.length * 2 -
-    (event?.rank ?? 0) * 0.02
-  );
-}
-
-function averageEventRank(eventIds: string[], graphIndex: GraphIndex) {
-  if (eventIds.length === 0) return 0;
-  return (
-    eventIds.reduce(
-      (total, eventId) =>
-        total + (graphIndex.eventById.get(eventId)?.rank ?? 0),
-      0,
-    ) / eventIds.length
-  );
-}
-
-function collectShowcaseEntities(input: {
-  eventIds: string[];
-  anchorEntityIds: Set<string>;
-  graphIndex: GraphIndex;
-  limit: number;
-  includeRelatedEntityLimit: number;
-}) {
-  const chemicalIds = new Set<string>(input.anchorEntityIds);
-  const relatedIds = new Set<string>();
-
-  for (const eventId of input.eventIds) {
-    for (const entityId of input.graphIndex.entityIdsByEventId.get(eventId) ??
-      []) {
-      const entity = input.graphIndex.entityById.get(entityId);
-      if (!entity) continue;
-      if (isChemicalGraphEntity(entity)) {
-        chemicalIds.add(entityId);
-      } else if (!isLowValueGraphEntity(entity)) {
-        relatedIds.add(entityId);
-      }
-    }
-  }
-
-  const chemicalEntityIds = [...chemicalIds]
-    .filter((entityId) => input.graphIndex.entityById.has(entityId))
-    .sort((leftId, rightId) =>
-      compareEntities(
-        input.graphIndex.entityById.get(leftId),
-        input.graphIndex.entityById.get(rightId),
-      ),
-    )
-    .slice(0, Math.max(0, input.limit - input.includeRelatedEntityLimit));
-  const relatedEntityIds = [...relatedIds]
-    .filter((entityId) => input.graphIndex.entityById.has(entityId))
-    .sort((leftId, rightId) =>
-      compareEntities(
-        input.graphIndex.entityById.get(leftId),
-        input.graphIndex.entityById.get(rightId),
-      ),
-    )
-    .slice(
-      0,
-      Math.min(
-        input.includeRelatedEntityLimit,
-        input.limit - chemicalEntityIds.length,
-      ),
-    );
-
-  return uniqueStrings([...chemicalEntityIds, ...relatedEntityIds]).slice(
-    0,
-    input.limit,
-  );
-}
-
-function buildFallbackShowcase(
-  graph: ProjectGraphRecord,
-  mode: GraphShowcaseMode,
-  language: SupportedLanguage,
-): GraphShowcase {
-  const entityIds = graph.entities.slice(0, 18).map((entity) => entity.id);
-  const entityIdSet = new Set(entityIds);
-  const eventIds = graph.events
-    .filter((event) =>
-      event.entityIds.some((entityId) => entityIdSet.has(entityId)),
-    )
-    .slice(0, 8)
-    .map((event) => event.id);
-  return {
-    mode,
-    title: graphText(language, "精选知识总览", "Curated overview"),
-    entityIds,
-    eventIds,
-    linkedNodeIds: uniqueStrings([
-      ...eventIds.slice(0, 4),
-      ...entityIds.slice(0, 4),
-    ]),
-  };
-}
-
-function isChemicalGraphEntity(entity: ProjectGraphEntityRecord) {
-  const type = normalizeGraphText(entity.type);
-  const name = normalizeGraphText(entity.name);
-  const positiveTypeKeywords = [
-    "化工",
-    "化学",
-    "产品",
-    "原料",
-    "中间体",
-    "能源品种",
-    "品种",
-    "材料",
-    "单体",
-    "聚合物",
-    "树脂",
-    "橡胶",
-    "塑料",
-    "溶剂",
-    "助剂",
-    "添加剂",
-    "催化剂",
-    "燃料",
-    "油品",
-    "芳烃",
-    "烯烃",
-    "醇",
-    "酸",
-    "酯",
-    "酮",
-  ];
-  const negativeTypeKeywords = [
-    "企业",
-    "公司",
-    "集团",
-    "机构",
-    "组织",
-    "交易所",
-    "交易中心",
-    "国家",
-    "地区",
-    "城市",
-    "政策",
-    "法规",
-    "报告",
-    "文档",
-    "文件",
-    "项目",
-    "装置",
-    "工艺",
-    "产业链",
-    "行业",
-    "市场",
-    "价格",
-    "指标",
-    "单位",
-    "标准",
-  ];
-  const negativeNameKeywords = [
-    "有限公司",
-    "股份",
-    "集团",
-    "交易所",
-    "交易中心",
-    "委员会",
-    "协会",
-    "研究院",
-    "报告",
-    "项目",
-    "装置",
-    "产业链",
-    "市场",
-  ];
-
-  if (
-    negativeTypeKeywords.some((keyword) =>
-      type.includes(normalizeGraphText(keyword)),
-    )
-  ) {
-    return false;
-  }
-  if (
-    negativeNameKeywords.some((keyword) =>
-      name.includes(normalizeGraphText(keyword)),
-    )
-  ) {
-    return false;
-  }
-  return positiveTypeKeywords.some((keyword) =>
-    type.includes(normalizeGraphText(keyword)),
-  );
-}
-
-function isLowValueGraphEntity(entity: ProjectGraphEntityRecord) {
-  const type = normalizeGraphText(entity.type);
-  const name = normalizeGraphText(entity.name);
-  const keywords = [
-    "报告",
-    "文档",
-    "文件",
-    "指标",
-    "单位",
-    "价格",
-    "市场",
-    "行业",
-    "产业链",
-    "项目",
-    "装置",
-    "工艺",
-    "标准",
-    "术语",
-  ];
-  return keywords.some(
-    (keyword) =>
-      type.includes(normalizeGraphText(keyword)) ||
-      name.includes(normalizeGraphText(keyword)),
-  );
-}
-
-function seededShuffle<T>(items: T[], seed: number): T[] {
-  const result = [...items];
-  let state = Math.max(1, Math.floor(Math.abs(seed)) % 2147483647);
-  for (let index = result.length - 1; index > 0; index -= 1) {
-    state = (state * 48271) % 2147483647;
-    const swapIndex = state % (index + 1);
-    [result[index], result[swapIndex]] = [result[swapIndex], result[index]];
-  }
-  return result;
-}
-
-function uniqueStrings(values: Iterable<string>) {
-  const result: string[] = [];
-  const seen = new Set<string>();
-  for (const value of values) {
-    if (!value || seen.has(value)) continue;
-    seen.add(value);
-    result.push(value);
-  }
-  return result;
-}
-
-function truncateGraphLabel(value: string, maxLength: number) {
-  if (value.length <= maxLength) return value;
-  return `${value.slice(0, maxLength)}…`;
 }

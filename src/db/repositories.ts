@@ -20,6 +20,7 @@ import type {
   ProjectGraphEntityRecord,
   ProjectGraphEventRecord,
   ProjectGraphRecord,
+  ProjectGraphEventFilter,
   ProjectGraphSuggestionRecord,
   ProjectStatsRecord,
   SourceRecord
@@ -642,8 +643,9 @@ export async function searchProjectGraphSuggestions(input: {
   tenantId: string;
   query: string;
   limit?: number;
+  includeContent?: boolean;
 }): Promise<ProjectGraphSuggestionRecord[]> {
-  const query = input.query.trim();
+  const query = input.query.normalize("NFKC").trim();
   if (!query) {
     return [];
   }
@@ -663,32 +665,17 @@ export async function searchProjectGraphSuggestions(input: {
           ent.normalized_name,
           greatest(
             case when ent.normalized_name = q.raw_query then 1000 else 0 end,
-            case when ent.normalized_name like q.raw_query || '%' then 900 else 0 end,
-            case when ent.normalized_name like '%' || q.raw_query || '%' then 800 else 0 end,
+            case when starts_with(ent.normalized_name, q.raw_query) then 900 else 0 end,
+            case when strpos(lower(ent.name), q.raw_query) > 0 or strpos(ent.normalized_name, q.raw_query) > 0 then 800 else 0 end,
             coalesce(ts_rank_cd(ent.search_text, q.tsq) * 300, 0),
             similarity(ent.normalized_name, q.raw_query) * 500
           ) + 20 as score
         from entities ent
         cross join q
         where ent.source_id = $1
-          and exists (
-            select 1
-            from event_entities active_ee
-            join events active_e on active_e.id = active_ee.event_id
-            join documents active_d on active_d.id = active_e.document_id
-            join sources active_s on active_s.id = active_e.source_id
-            where active_ee.entity_id = ent.id
-              and active_e.source_id = $1
-              and active_s.tenant_id = $2
-              and active_s.archived_at is null
-              and active_d.archived_at is null
-              and active_e.deleted_at is null
-          )
           and (
-            ent.search_text @@ q.tsq
-            or ent.normalized_name % q.raw_query
-            or ent.normalized_name like '%' || q.raw_query || '%'
-            or q.raw_query like '%' || ent.normalized_name || '%'
+            strpos(lower(ent.name), q.raw_query) > 0
+            or strpos(ent.normalized_name, q.raw_query) > 0
           )
       ),
       entity_matches as (
@@ -723,8 +710,8 @@ export async function searchProjectGraphSuggestions(input: {
           e.title as label,
           greatest(
             case when lower(e.title) = q.raw_query then 960 else 0 end,
-            case when lower(e.title) like q.raw_query || '%' then 860 else 0 end,
-            case when lower(e.title) like '%' || q.raw_query || '%' then 760 else 0 end,
+            case when starts_with(lower(e.title), q.raw_query) then 860 else 0 end,
+            case when strpos(lower(e.title), q.raw_query) > 0 then 760 else 0 end,
             coalesce(ts_rank_cd(e.search_text, q.tsq) * 280, 0),
             similarity(lower(e.title), q.raw_query) * 420
           ) as score,
@@ -743,11 +730,7 @@ export async function searchProjectGraphSuggestions(input: {
           and s.archived_at is null
           and d.archived_at is null
           and e.deleted_at is null
-          and (
-            e.search_text @@ q.tsq
-            or lower(e.title) like '%' || q.raw_query || '%'
-            or lower(e.title) % q.raw_query
-          )
+          and strpos(lower(e.title), q.raw_query) > 0
         group by e.id, q.raw_query, q.tsq
         order by score desc, weight desc, e.rank, e.title
         limit $4
@@ -762,8 +745,9 @@ export async function searchProjectGraphSuggestions(input: {
           ) as label,
           greatest(
             case when lower(coalesce(c.heading, '')) = q.raw_query then 920 else 0 end,
-            case when lower(coalesce(c.heading, '')) like q.raw_query || '%' then 820 else 0 end,
-            case when lower(coalesce(c.heading, '')) like '%' || q.raw_query || '%' then 720 else 0 end,
+            case when starts_with(lower(coalesce(c.heading, '')), q.raw_query) then 820 else 0 end,
+            case when strpos(lower(coalesce(c.heading, '')), q.raw_query) > 0 then 720 else 0 end,
+            case when $6::boolean and strpos(lower(c.content), q.raw_query) > 0 then 350 else 0 end,
             coalesce(ts_rank_cd(c.search_text, q.tsq) * 260, 0),
             similarity(lower(coalesce(c.heading, '')), q.raw_query) * 380
           ) as score,
@@ -781,11 +765,8 @@ export async function searchProjectGraphSuggestions(input: {
           and s.tenant_id = $2
           and s.archived_at is null
           and (d.id is null or d.archived_at is null)
-          and (
-            c.search_text @@ q.tsq
-            or lower(coalesce(c.heading, '')) like '%' || q.raw_query || '%'
-            or lower(coalesce(c.heading, '')) % q.raw_query
-          )
+          and (strpos(lower(coalesce(c.heading, '')), q.raw_query) > 0
+            or ($6::boolean and strpos(lower(c.content), q.raw_query) > 0))
         group by c.id, q.raw_query, q.tsq
         order by score desc, weight desc, c.rank, label
         limit $4
@@ -811,7 +792,7 @@ export async function searchProjectGraphSuggestions(input: {
       order by score desc, weight desc, label
       limit $5
     `,
-    [input.sourceId, input.tenantId, query, candidateLimit, limit]
+    [input.sourceId, input.tenantId, query, candidateLimit, limit, input.includeContent ?? false]
   );
   return result.rows.map((row) => ({
     id: String(row.id),
@@ -1043,6 +1024,18 @@ export async function getSectionsForEvents(eventIds: string[]): Promise<Array<{
   }));
 }
 
+export async function hasIndexedQueryVectors(sourceIds: string[]): Promise<boolean> {
+  const result = await pool.query<{ available: boolean }>(
+    `select exists (
+       select 1 from events where source_id = any($1::uuid[]) and title_embedding is not null and deleted_at is null
+     ) or exists (
+       select 1 from source_chunks where source_id = any($1::uuid[]) and embedding is not null
+     ) as available`,
+    [sourceIds]
+  );
+  return result.rows[0]?.available ?? false;
+}
+
 export async function searchChunksByVector(input: {
   sourceIds: string[];
   queryVector: number[];
@@ -1132,7 +1125,7 @@ export async function getEventDetail(input: {
     return null;
   }
   const event = eventFromRow(eventResult.rows[0]);
-  const entityResult = await pool.query(
+  const relatedEntities = pool.query(
     `
       select ent.id, ent.source_id, ent.type, ent.name, ent.normalized_name
       from event_entities ee
@@ -1144,8 +1137,8 @@ export async function getEventDetail(input: {
     `,
     [input.eventId, input.tenantId]
   );
-  const chunkResult = event.chunkId
-    ? await pool.query(
+  const relatedChunk = event.chunkId
+    ? pool.query(
         `
           select c.id, c.source_id, c.document_id, c.heading, c.content, c.rank
           from source_chunks c
@@ -1158,6 +1151,7 @@ export async function getEventDetail(input: {
         [event.chunkId, input.tenantId]
       )
     : { rows: [] };
+  const [entityResult, chunkResult] = await Promise.all([relatedEntities, relatedChunk]);
   const row = eventResult.rows[0] as Record<string, unknown>;
 
   return {
@@ -1445,12 +1439,17 @@ export async function getProjectGraph(input: {
   entityIds?: string[];
   entityName?: string;
   query?: string;
+  eventCategory?: string;
+  eventFilter?: ProjectGraphEventFilter;
+  page?: number;
   limit?: number;
 }): Promise<ProjectGraphRecord> {
   const chunkIds = uniqueIds(input.chunkIds);
   const requestedEventIds = uniqueIds(input.eventIds);
-  const graphQuery = input.query?.trim() ?? "";
   const normalizedEntityName = input.entityName?.trim() ?? "";
+  const entityIdsFromInput = uniqueIds(input.entityIds);
+  const graphQuery = chunkIds.length || requestedEventIds.length || entityIdsFromInput.length || normalizedEntityName
+    ? "" : input.query?.normalize("NFKC").trim().toLowerCase() ?? "";
   const exactEntityGroupIds = normalizedEntityName
     ? (
         await pool.query(
@@ -1474,19 +1473,32 @@ export async function getProjectGraph(input: {
         )
       ).rows.map((row) => String(row.id))
     : [];
-  const queryMatchedEntityIds = graphQuery
-    ? (await searchEntitiesByText({
-        sourceIds: [input.sourceId],
-        query: graphQuery,
-        limit: 80
-      })).map((entity) => entity.id)
+  const queryMatchedEntityIds = graphQuery && input.page === undefined
+    ? (await pool.query(
+        `
+          select ent.id
+          from entities ent
+          where ent.source_id = $1
+            and (strpos(lower(ent.name), $3) > 0 or strpos(ent.normalized_name, $3) > 0)
+            and exists (
+              select 1 from event_entities ee
+              join events e on e.id = ee.event_id
+              join documents d on d.id = e.document_id
+              join sources s on s.id = e.source_id
+              where ee.entity_id = ent.id and e.source_id = $1 and s.tenant_id = $2
+                and s.archived_at is null and d.archived_at is null and e.deleted_at is null
+            )
+          order by (ent.normalized_name = $3) desc, ent.name, ent.id
+          limit 80
+        `, [input.sourceId, input.tenantId, graphQuery]
+      )).rows.map((row) => String(row.id))
     : [];
   const graphCollectionLimit = normalizedEntityName
     ? Number.MAX_SAFE_INTEGER
     : MAX_PROJECT_GRAPH_LIMIT;
   const requestedEntityIds = uniqueIds(
     [
-      ...uniqueIds(input.entityIds),
+      ...entityIdsFromInput,
       ...exactEntityGroupIds,
       ...queryMatchedEntityIds
     ],
@@ -1500,91 +1512,104 @@ export async function getProjectGraph(input: {
     graphQuery.length > 0;
   const limit = clampProjectGraphLimit(input.limit, hasFocus);
 
-  const selectedEventIdsResult = hasFocus
-    ? await pool.query(
-        `
-          with active_events as (
-            select
-              e.id,
-              e.chunk_id,
-              e.rank,
-              e.title,
-              coalesce(c.heading, '') as chunk_heading,
-              coalesce(c.content, '') as chunk_content
-            from events e
-            join documents d on d.id = e.document_id
-            join sources s on s.id = e.source_id
-            left join source_chunks c on c.id = e.chunk_id
-            where e.source_id = $1
-              and s.tenant_id = $2
-              and s.archived_at is null
-              and d.archived_at is null
-              and e.deleted_at is null
-          )
-          select ae.id
-          from active_events ae
-          where ae.id = any($3::uuid[])
-             or ae.chunk_id = any($4::uuid[])
-             or exists (
-               select 1
-               from event_entities ee
-               where ee.event_id = ae.id
-                 and ee.entity_id = any($5::uuid[])
-             )
-             or (
-               $7::text <> ''
-               and (
-                 lower(ae.title) like '%' || lower($7::text) || '%'
-                 or lower(ae.chunk_heading) like '%' || lower($7::text) || '%'
-                 or lower(ae.chunk_content) like '%' || lower($7::text) || '%'
-               )
-             )
-          order by
-            case
-              when ae.id = any($3::uuid[]) then 0
-              when ae.chunk_id = any($4::uuid[]) then 1
-              when exists (
-                select 1
-                from event_entities ee
-                where ee.event_id = ae.id
-                  and ee.entity_id = any($5::uuid[])
-              ) then 2
-              when $7::text <> '' then 3
-              else 4
-            end,
-            ae.rank,
-            ae.id
-          limit $6::int
-        `,
-        [
-          input.sourceId,
-          input.tenantId,
-          requestedEventIds,
-          chunkIds,
-          requestedEntityIds,
-          normalizedEntityName ? null : limit,
-          graphQuery
-        ]
+  const eventFilter = input.eventFilter ?? (input.eventCategory === undefined
+    ? { mode: "exclude", categories: [] }
+    : { mode: "include", categories: [input.eventCategory] });
+  const results = await pool.query<{
+    ids: string[];
+    page: number;
+    total: number;
+    categories: NonNullable<ProjectGraphRecord["eventCategories"]>;
+  }>(
+    `
+      with query_entities as (
+        select ent.id
+        from entities ent
+        where ent.source_id = $1 and $7::text <> '' and (
+          strpos(lower(ent.name), $7) > 0 or strpos(ent.normalized_name, $7) > 0
+        )
+      ),
+      linked_event_ids as (
+        select ee.event_id
+        from event_entities ee
+        where ee.entity_id = any($5::uuid[])
+        union
+        select ee.event_id
+        from query_entities ent
+        join event_entities ee on ee.entity_id = ent.id
+      ),
+      active_events as not materialized (
+        select e.id, e.rank, btrim(coalesce(e.category, '')) as category, e.title, e.chunk_id
+        from events e
+        join documents d on d.id = e.document_id
+        join sources s on s.id = e.source_id
+        where e.source_id = $1 and s.tenant_id = $2 and s.archived_at is null
+          and d.archived_at is null and e.deleted_at is null
+      ),
+      primary_matches as materialized (
+        select e.id, e.rank, e.category,
+          case
+            when not $10::boolean or e.id = any($3::uuid[]) then 0
+            when e.chunk_id = any($4::uuid[]) then 1
+            when $7::text <> '' and strpos(lower(e.title), $7) > 0 then 2
+            else 3
+          end as match_rank
+        from active_events e
+        left join linked_event_ids linked on linked.event_id = e.id
+        where not $10::boolean
+           or e.id = any($3::uuid[])
+           or e.chunk_id = any($4::uuid[])
+           or ($7::text <> '' and strpos(lower(e.title), $7) > 0)
+           or linked.event_id is not null
+      ),
+      fallback_candidates as materialized (
+        select e.id, e.rank, btrim(coalesce(e.category, '')) as category,
+          case
+            when strpos(lower(coalesce(c.heading, '')), $7) > 0 then 4
+            when strpos(lower(coalesce(c.content, '')), $7) > 0 then 5
+          end as match_rank
+        from active_events e
+        join source_chunks c on c.id = e.chunk_id
+        where $7::text <> '' and not exists (select 1 from primary_matches)
+      ),
+      matches as (
+        select id, rank, category, match_rank from primary_matches
+        union all
+        select id, rank, category, match_rank from fallback_candidates
+        where match_rank = (select min(match_rank) from fallback_candidates)
+      ),
+      category_counts as (
+        select category, count(*)::int as count from matches group by category
+      ),
+      filtered as (
+        select id, rank, match_rank from matches
+        where case when $11::boolean then category = any($8::text[]) else category <> all($8::text[]) end
+      ),
+      pagination as (
+        select count(*)::int as total,
+          case when $6::int is null then 1
+            else least($9::int, greatest(1, ceil(count(*)::numeric / $6)::int))
+          end as page
+        from filtered
       )
-    : await pool.query(
-        `
-          select e.id
-          from events e
-          join documents d on d.id = e.document_id
-          join sources s on s.id = e.source_id
-          where e.source_id = $1
-            and s.tenant_id = $2
-            and s.archived_at is null
-            and d.archived_at is null
-            and e.deleted_at is null
-          order by e.rank, e.id
-          limit $3
-        `,
-        [input.sourceId, input.tenantId, limit]
-      );
-  const selectedEventIds = selectedEventIdsResult.rows.map((row) =>
-    String(row.id)
+      select total, page,
+        array(
+          select id from filtered order by match_rank, rank, id
+          limit $6::int offset ((pagination.page - 1)::bigint * coalesce($6::int, 0))
+        ) as ids,
+        coalesce(
+          (select jsonb_agg(to_jsonb(category_counts) order by count desc, category) from category_counts),
+          '[]'::jsonb
+        ) as categories
+      from pagination
+    `,
+    [
+      input.sourceId, input.tenantId, requestedEventIds, chunkIds, requestedEntityIds,
+      normalizedEntityName && input.page === undefined ? null : limit,
+      graphQuery, eventFilter.categories, input.page ?? 1, hasFocus, eventFilter.mode === "include"
+    ]
   );
+  const { ids: selectedEventIds, page, total, categories } = results.rows[0];
 
   const eventsResult =
     selectedEventIds.length === 0
@@ -1597,6 +1622,7 @@ export async function getProjectGraph(input: {
               e.document_id,
               e.chunk_id,
               e.title,
+              e.category,
               e.rank,
               coalesce(
                 array_agg(ee.entity_id order by ent.name) filter (where ee.entity_id is not null),
@@ -1625,19 +1651,20 @@ export async function getProjectGraph(input: {
     documentId: row.document_id == null ? null : String(row.document_id),
     chunkId: row.chunk_id == null ? null : String(row.chunk_id),
     title: String(row.title),
+    category: row.category == null ? null : String(row.category),
     rank: Number(row.rank ?? 0),
     entityIds: Array.isArray(row.entity_ids) ? row.entity_ids.map(String) : []
   }));
   const entityIds = uniqueIds(
     [
-      ...requestedEntityIds,
+      ...(input.page === undefined ? requestedEntityIds : []),
       ...events.flatMap((event) => event.entityIds)
     ],
     graphCollectionLimit
   );
   const chunkIdsForGraph = uniqueIds(
     [
-      ...chunkIds,
+      ...(input.page === undefined ? chunkIds : []),
       ...events
         .map((event) => event.chunkId)
         .filter((id): id is string => Boolean(id))
@@ -1738,6 +1765,8 @@ export async function getProjectGraph(input: {
     chunks,
     entities,
     events,
+    eventCategories: categories,
+    ...(input.page === undefined ? {} : { eventPage: { page, pageSize: limit, total } }),
     edges,
     chunkEventEdges
   };
@@ -2360,6 +2389,21 @@ export type KnowledgeBundleRecord = {
   events: Array<EventRecord & { document?: DocumentRecord | null }>;
 };
 
+const ATLAS_MATERIAL_ROLES = new Set(
+  ["产品", "化学品", "化工原料", "化工品", "化工品原料", "化石燃料", "原料", "原料气", "联产品", "能源", "原材料",
+    "材料", "中间体", "副产品", "副产物", "product", "chemical", "raw material", "feedstock", "fuel", "energy",
+    "by-product", "material", "intermediate"].map(normalizeEntityName)
+);
+
+function atlasEntityGroupKey(entity: { id: string; name: string; type: string; sourceId: string }) {
+  const name = normalizeEntityName(entity.name);
+  const type = normalizeEntityName(entity.type);
+  // Short or generic terms should stay in their own recorded type.
+  const material = name.length >= 2 && !/^(其他|未知|产品|原料|材料|other|unknown)$/iu.test(name)
+    && ATLAS_MATERIAL_ROLES.has(type);
+  return JSON.stringify([entity.sourceId, name, material ? "material-role" : type || entity.id]);
+}
+
 export async function matchChainAtlasEntities(input: {
   names: string[];
   tenantId: string;
@@ -2419,8 +2463,44 @@ export async function matchChainAtlasEntities(input: {
     type: row.type,
     description: row.description == null ? null : String(row.description),
     sourceId: row.source_id,
-    sourceName: row.source_name
+    sourceName: row.source_name,
+    groupKey: atlasEntityGroupKey({ id: row.id, name: row.name, type: row.type, sourceId: row.source_id })
   }));
+}
+
+export async function getAtlasEntityKnowledgeBundle(input: {
+  entityId: string;
+  tenantId: string;
+}): Promise<KnowledgeBundleRecord> {
+  const result = await pool.query<{ id: string; name: string; type: string; source_id: string }>(
+    `
+      select ent.id, ent.name, ent.type, ent.source_id
+      from entities anchor
+      join sources s on s.id = anchor.source_id
+      join entities ent on ent.source_id = anchor.source_id and ent.normalized_name = anchor.normalized_name
+      where anchor.id = $1 and s.tenant_id = $2 and s.archived_at is null
+        and exists (
+          select 1
+          from event_entities ee
+          join events e on e.id = ee.event_id
+          join documents d on d.id = e.document_id
+          where ee.entity_id = ent.id and e.source_id = anchor.source_id
+            and e.deleted_at is null and d.archived_at is null
+        )
+      order by ent.name, ent.type, ent.id
+    `,
+    [input.entityId, input.tenantId]
+  );
+  const matches = result.rows.map((row) => ({
+    id: row.id, name: row.name, type: row.type, sourceId: row.source_id
+  }));
+  const anchor = matches.find((row) => row.id === input.entityId);
+  if (!anchor) return { entities: [], events: [] };
+  const key = atlasEntityGroupKey(anchor);
+  return getEntitiesKnowledgeBundle({
+    entityIds: matches.filter((row) => atlasEntityGroupKey(row) === key).map((row) => row.id),
+    tenantId: input.tenantId
+  });
 }
 
 async function listEntityIdsByIdentityPage(input: {
@@ -2632,6 +2712,26 @@ export async function getEntitiesKnowledgeBundle(input: {
   return mergeKnowledgeBundleRecords(bundles);
 }
 
+export async function getAtlasKnowledgeByNames(input: {
+  names: string[];
+  tenantId: string;
+  projectId?: string;
+}): Promise<KnowledgeBundleRecord> {
+  const entityIds: string[] = [];
+  for (let offset = 0; ; offset += KNOWLEDGE_ENTITY_PAGE_SIZE) {
+    const page = await listEntityIdsByIdentityPage({
+      terms: input.names,
+      tenantId: input.tenantId,
+      projectId: input.projectId,
+      limit: KNOWLEDGE_ENTITY_PAGE_SIZE,
+      offset
+    });
+    entityIds.push(...page.ids);
+    if (!page.hasMore) break;
+  }
+  return getEntitiesKnowledgeBundle({ entityIds, tenantId: input.tenantId });
+}
+
 export async function getChemicalKnowledgeBundle(input: {
   terms: string[];
   cas?: string;
@@ -2702,6 +2802,7 @@ export async function getEntityDetail(input: {
   entityId: string;
   tenantId: string;
   includeArchived?: boolean;
+  eventLimit?: number;
 }): Promise<EntityDetailRecord | null> {
   const archiveSql = input.includeArchived
     ? ""
@@ -2767,8 +2868,11 @@ export async function getEntityDetail(input: {
         and e.deleted_at is null
         ${archiveSql}
       order by e.rank, e.id
+      ${input.eventLimit === undefined ? "" : "limit $3::int"}
     `,
-    [input.entityId, input.tenantId]
+    input.eventLimit === undefined
+      ? [input.entityId, input.tenantId]
+      : [input.entityId, input.tenantId, input.eventLimit]
   );
   return {
     entity: {
@@ -2903,13 +3007,15 @@ export async function upsertAiProviderSettings(input: {
         embedding_model = excluded.embedding_model,
         embedding_dimensions = excluded.embedding_dimensions,
         embedding_api_key = case
-          when $11::boolean then ai_provider_settings.embedding_api_key
+          when $11::boolean and rtrim(ai_provider_settings.embedding_base_url, '/') = rtrim(excluded.embedding_base_url, '/')
+            then ai_provider_settings.embedding_api_key
           else excluded.embedding_api_key
         end,
         llm_base_url = excluded.llm_base_url,
         llm_model = excluded.llm_model,
         llm_api_key = case
-          when $12::boolean then ai_provider_settings.llm_api_key
+          when $12::boolean and rtrim(ai_provider_settings.llm_base_url, '/') = rtrim(excluded.llm_base_url, '/')
+            then ai_provider_settings.llm_api_key
           else excluded.llm_api_key
         end,
         llm_timeout_ms = excluded.llm_timeout_ms,
@@ -3088,6 +3194,7 @@ export async function deleteMcpSession(input: {
 
 export async function addMcpMessage(input: {
   sessionId: string;
+  id?: string;
   role: McpMessageRole;
   content: string;
   metadata?: Record<string, unknown>;
@@ -3096,10 +3203,39 @@ export async function addMcpMessage(input: {
     `
       insert into mcp_messages (id, session_id, role, content, metadata)
       values ($1, $2, $3, $4, $5::jsonb)
+      on conflict (id) do nothing
       returning *
     `,
-    [randomUUID(), input.sessionId, input.role, input.content, JSON.stringify(input.metadata ?? {})]
+    [input.id ?? randomUUID(), input.sessionId, input.role, input.content, JSON.stringify(input.metadata ?? {})]
   );
+  if (!result.rows[0]) {
+    const existing = await pool.query(
+      "select * from mcp_messages where id = $1 and session_id = $2 and role = $3 and content = $4",
+      [input.id, input.sessionId, input.role, input.content]
+    );
+    if (!existing.rows[0]) throw new Error("会话轮次标识和已存储的消息不匹配");
+    return mcpMessageFromRow(existing.rows[0]);
+  }
+  await touchMcpSession(input.sessionId);
+  return mcpMessageFromRow(result.rows[0]);
+}
+
+export async function replaceIncompleteMcpAnswer(input: {
+  id: string;
+  sessionId: string;
+  userMessageId: string;
+  content: string;
+  metadata: Record<string, unknown>;
+}): Promise<McpMessageRecord> {
+  const result = await pool.query(
+    `update mcp_messages
+     set content = $4, metadata = $5::jsonb
+     where id = $1 and session_id = $2 and role = 'assistant'
+       and metadata->>'userMessageId' = $3 and metadata->>'generationIncomplete' = 'true'
+     returning *`,
+    [input.id, input.sessionId, input.userMessageId, input.content, JSON.stringify(input.metadata)]
+  );
+  if (!result.rows[0]) throw new Error("原回答已更新，请重新加载会话");
   await touchMcpSession(input.sessionId);
   return mcpMessageFromRow(result.rows[0]);
 }

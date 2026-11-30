@@ -1,20 +1,27 @@
 const fs = require('node:fs');
+const { createRequire } = require('node:module');
+const os = require('node:os');
 const path = require('node:path');
+
 const assert = require('node:assert/strict');
 const { setTimeout: delay } = require('node:timers/promises');
 
 const name = 'SAG V1 desktop smoke';
 const title = '甲醇供应链测试';
-const event = '甲醇制烯烃测试事件';
+const event = '甲醇制烯烃产业链测试事件';
 const entity = '乙烯';
 const sulfuricAcid = 'Sulphuric acid';
 const sulfuricAcidStandardName = '硫酸';
 const preference = 'sag-desktop-smoke';
 const chunksPerFile = 30;
+const graphBatchSize = 48;
 const entities = [
   { type: '原料', name: '测试甲醇', description: 'MTO 工艺原料' },
   { type: '产品', name: entity, description: 'MTO 工艺产品' },
-  { type: '产品', name: sulfuricAcid, description: '无机酸节点别名匹配样例' }
+  { type: '产品', name: sulfuricAcid, description: '无机酸节点别名匹配样例' },
+  { type: '能源', name: '天然气' },
+  { type: '原料气', name: '天然气' },
+  { type: '终端行业', name: '天然气' },
 ];
 // More than one batch per document, with overlapping entities in different orders.
 const fixtures = Array.from({ length: 3 }, (_, fileIndex) => ({
@@ -27,6 +34,7 @@ const fixtures = Array.from({ length: 3 }, (_, fileIndex) => ({
       title: event,
       content: '甲醇通过 MTO 工艺生产乙烯和丙烯。',
       keywords: ['甲醇', 'MTO'],
+      category: chunkIndex % 2 ? '工艺' : '应用',
       entities: fileIndex % 2 ? [...entities].reverse() : entities
     }
   }))
@@ -54,7 +62,94 @@ async function smoke(contents, origin, profile, mode) {
     return response.json();
   }, url, options, status);
 
+  if (mode === 'graph') {
+    await graphStress(contents, evaluate, api);
+    fs.writeFileSync(path.join(profile, 'smoke-graph.ok'), origin + '\n');
+    return;
+  }
+
   await until(() => evaluate(() => document.querySelector('#root')?.childElementCount), 'V1 frontend did not mount');
+  await until(() => evaluate(() => Boolean(document.querySelector('.chain-atlas-index'))), 'Chain atlas did not open on startup');
+  const startup = await evaluate(() => ({
+    tabs: [...document.querySelectorAll('.chem-workspace-tabs button')].map(button => button.textContent.trim()),
+    active: document.querySelector('.chem-workspace-tabs [aria-current="page"]')?.textContent.trim(),
+    dark: document.documentElement.classList.contains('dark'),
+    sidebarChat: /新建对话|New chat/.test(document.querySelector('.chem-sidebar').textContent)
+  }));
+  assert.ok([['产业链图谱', '知识资产', '知识超图', 'MCP 接入'], ['Chain atlas', 'Assets', 'Hypergraph', 'MCP connection']]
+    .some(labels => startup.tabs.join() === labels.join()), 'Unexpected workspace tabs');
+  assert.equal(startup.active, startup.tabs[0]);
+  assert.equal(startup.sidebarChat, false);
+  await evaluate(() => [...document.querySelectorAll('.chem-workspace-tabs button')].at(-1).click());
+  await until(() => evaluate(() =>
+    /^(MCP 接入|MCP connection)$/.test(document.querySelector('.chem-workspace-tabs [aria-current="page"]')?.textContent.trim()) &&
+    document.querySelector('main pre')?.textContent.includes('"mcpServers"')
+  ), 'Top navigation did not open the MCP configuration');
+  const mcpPage = await evaluate(() => {
+    const main = document.querySelector('main');
+    const reference = [...main.querySelectorAll('details')].find(el =>
+      /^(工具与参数|Tools and parameters)$/.test(el.querySelector('summary')?.textContent.trim()));
+    return {
+      instructions: [...main.querySelectorAll('p')].map(el => el.textContent.trim()),
+      copyButton: [...main.querySelectorAll('button')].some(el => /^(复制配置|Copy config)$/.test(el.textContent.trim())),
+      referenceCollapsed: reference?.open === false
+    };
+  });
+  assert.equal(mcpPage.instructions.length, 1, 'Setup should have one instruction');
+  assert.match(mcpPage.instructions[0], /ChemClaw/);
+  assert.doesNotMatch(mcpPage.instructions[0], /WorkBuddy/);
+  assert.ok(mcpPage.copyButton && mcpPage.referenceCollapsed, 'The copy action should be visible and tool details collapsed');
+  assert.ok(await evaluate(() => {
+    const sidebar = [...document.querySelectorAll('.chem-sidebar button[aria-pressed="true"]')]
+      .find(button => /^(MCP 接入|MCP connection)$/.test(button.textContent.trim()));
+    if (!sidebar) return false;
+    sidebar.click();
+    return true;
+  }), 'Sidebar MCP entry did not reflect the active page');
+  await until(() => evaluate(() => Boolean(document.querySelector('.chain-atlas-index'))),
+    'Closing MCP from the sidebar did not restore the previous workspace');
+  if (mode === 'write') assert.equal(startup.dark, true, 'A new profile should default to dark');
+  await api('/api/mcp/sessions', null, 404);
+  await api('/api/settings/ai', null, 404);
+  await until(() => evaluate(() => {
+    const button = document.querySelector('.chem-sidebar [aria-label="全局设置"], .chem-sidebar [aria-label="Global settings"]');
+    if (!button?.getBoundingClientRect().width) {
+      const visible = [...document.querySelectorAll('.chem-sidebar [aria-label="全局设置"], .chem-sidebar [aria-label="Global settings"]')]
+        .find(item => item.getBoundingClientRect().width > 0);
+      visible?.click();
+      return Boolean(visible);
+    }
+    button.click();
+    return true;
+  }), 'Global settings did not open');
+  await until(() => evaluate(() => [...document.querySelectorAll('h2')].some(title => /应用设置|App settings/.test(title.textContent))), 'Settings did not render');
+  assert.equal(await evaluate(() => Boolean(document.querySelector('input[type="password"]'))), false);
+  await evaluate(() => [...document.querySelectorAll('main button')].find(button => /^(返回|Back)$/.test(button.textContent.trim())).click());
+
+  if (mode === 'write') {
+    const headers = { 'Content-Type': 'application/json' };
+    const { project: rawProject } = await api('/api/projects', {
+      method: 'POST', headers, body: JSON.stringify({ name: '原文导入验证' })
+    }, 201);
+    const { job } = await api('/api/documents/upload/jobs', {
+      method: 'POST', headers, body: JSON.stringify({
+        sourceId: rawProject.id,
+        fileName: '原文入库.md',
+        content: '# 验证切片\n\n数据库检索测试专用关键词。',
+      })
+    }, 202);
+    const completed = await until(async () => {
+      const { job: current } = await api(`/api/documents/upload/jobs/${job.id}`);
+      if (current.status === 'FAILED') throw new Error(current.error ?? 'Plain-text import failed');
+      return current.status === 'COMPLETED' ? current : undefined;
+    }, 'Plain-text import did not complete');
+    assert.equal(completed.eventCount, 0);
+    const rawMatches = await api('/api/knowledge/search', {
+      method: 'POST', headers, body: JSON.stringify({ projectId: rawProject.id, query: '测试专用关键词' })
+    });
+    assert.ok(rawMatches.matches.some(match => match.kind === 'chunk'));
+    await api(`/api/projects/${rawProject.id}?permanent=true`, { method: 'DELETE' });
+  }
   const baseline = path.join(profile, 'smoke-records.json');
   const { projects } = await api('/api/projects');
   let project = projects.find(item => item.name === name);
@@ -85,6 +180,13 @@ async function smoke(contents, origin, profile, mode) {
             ...fixture,
             chunks: fixture.chunks.map(({ event, ...chunk }) => ({ ...chunk, events: [event] })),
             eventsWithoutChunk: []
+          }, {
+            title: '未提取事件的书籍',
+            sourceName: '原文卷',
+            sourceType: 'book',
+            content: '这份资料只有原文。',
+            chunks: [{ id: '1', heading: '原文章节', content: '这份资料只有原文。', events: [] }],
+            eventsWithoutChunk: []
           }];
           // The V2 envelope also crosses the legacy Fastify 64 MiB request limit.
           const body = new Blob([
@@ -107,10 +209,13 @@ async function smoke(contents, origin, profile, mode) {
         return current.status === 'COMPLETED' && current;
       }, fixture.title + ' import timed out');
       assert.ok(completed.documentId, 'Import did not return a document ID');
-      assert.equal(completed.chunkCount, chunksPerFile, 'Chunks missing from imported document');
+      const largeExport = fixture === fixtures[0];
+      assert.equal(completed.documentCount, largeExport ? 2 : 1, 'Large export must preserve its document boundaries');
+      assert.equal(completed.chunkCount, chunksPerFile + Number(largeExport), 'Chunks missing from imported document');
       assert.equal(completed.eventCount, chunksPerFile, 'Events missing from imported document');
       return { id: completed.documentId, title: fixture.title };
     }));
+    await verifyMultiBookImport(api);
     await evaluate(key => localStorage.setItem(key, 'saved'), preference);
     contents.reload();
     await until(() => evaluate(() => {
@@ -154,23 +259,297 @@ async function smoke(contents, origin, profile, mode) {
     assert.ok(documents.some(item => item.id === doc.id && item.title === doc.title), 'Imported document missing: ' + doc.title);
   }
   const { graph } = await api(`/api/projects/${project.id}/graph`);
-  assert.ok(graph.events.some(item => item.title === event), 'Imported event missing from graph');
+  assert.ok(graph.events.some(item => item.title === event && item.category === '工艺'), 'Imported event category missing from graph');
   assert.ok(graph.entities.some(item => item.name === entity), 'Imported entity missing from graph');
   assert.ok(graph.edges.length, 'Imported relationships missing from graph');
 
+  if (mode !== 'read') {
+    const asphaltFixture = {
+      documents: [{ title: '检索范围回归', chunks: [
+        { key: '1', heading: '铺路材料', content: '道路材料有独立实体记录。', event: {
+          title: '道路铺面记录', category: '应用', entities: [{ type: '材料', name: '沥青' }]
+        } },
+        { key: '2', heading: '颜色目录', content: '包装颜色记录。', event: {
+          title: '青色包装', category: '包装', entities: [{ type: '颜色', name: '青' }]
+        } },
+        { key: '3', heading: '建材目录', content: '这份总目录还顺带列举沥青。', event: {
+          title: '通用建材目录', category: '目录', entities: [{ type: '建材', name: '建材目录' }]
+        } },
+        { key: '4', heading: '材料检测', content: '检测。', event: {
+          title: '沥青检验报告', category: '检测', entities: [{ type: '机构', name: '材料实验室' }]
+        } },
+      ] }]
+    };
+    await api('/api/documents/import-structured', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sourceId: project.id, format: 'json', fileName: 'graph-query.json', content: JSON.stringify(asphaltFixture) })
+    }, 201);
+  }
+  const exactQuery = encodeURIComponent('沥青');
+  const graphPath = `/api/projects/${project.id}/graph`;
+  const asphalt = (await api(`${graphPath}?query=${exactQuery}`)).graph;
+  assert.deepEqual(asphalt.events.map(item => item.title).sort(), ['沥青检验报告', '道路铺面记录'].sort());
+  const asphaltEntity = asphalt.entities.find(item => item.name === '沥青');
+  assert.ok(asphalt.edges.some(edge => edge.entityId === asphaltEntity?.id), 'Exact graph search lost its matching entity');
+  const { suggestions: asphaltSuggestions } = await api(`${graphPath}/suggestions?q=${exactQuery}`);
+  assert.ok(asphaltSuggestions.length && asphaltSuggestions.every(item => item.label.includes('沥青')),
+    'Search suggestions must have a matching title, chunk heading or entity name');
+  const noMatch = (await api(`${graphPath}?query=%25`)).graph;
+  assert.equal(noMatch.events.length, 0, 'A literal percent sign must not match all events');
+
+  const pagedGraph = async (params) =>
+    (await api(graphPath + '?' + new URLSearchParams({ limit: '28', ...params }))).graph;
+  const pageOne = await pagedGraph({ eventCategory: '工艺', page: '1' });
+  const pageTwo = await pagedGraph({ eventCategory: '工艺', page: '2' });
+  assert.ok(pageOne.eventPage.total > 28, 'Category fixture must fill two pages');
+  assert.equal(pageOne.events.length, 28);
+  assert.equal(pageTwo.eventPage.total, pageOne.eventPage.total);
+  assert.ok(pageTwo.events.length && pageTwo.events.every(event => event.category === '工艺'));
+  assert.ok(pageTwo.events.every(event => !pageOne.events.some(previous => previous.id === event.id)));
+  const last = await pagedGraph({ eventCategory: '工艺', page: '99999' });
+  assert.equal(last.eventPage.page, Math.ceil(pageOne.eventPage.total / 28));
+  assert.equal(last.events.length, pageOne.eventPage.total - (last.eventPage.page - 1) * 28);
+  const intersected = await pagedGraph({ query: '沥青', eventCategory: '检测', page: '1' });
+  assert.equal(intersected.eventPage.total, 1);
+  assert.equal(intersected.eventCategories.find(item => item.category === '检测')?.count, 1);
+  assert.equal(intersected.eventCategories.find(item => item.category === '工艺'), undefined);
+  assert.deepEqual(intersected.events.map(item => item.title), ['沥青检验报告']);
+
+  const filteredGraph = async (eventFilter, entityIds) => (await api(graphPath, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ eventFilter, entityIds, page: 1, limit: graphBatchSize })
+  })).graph;
+  const included = await filteredGraph({ mode: 'include', categories: ['检测', '包装'] });
+  assert.equal(included.eventPage.total, 2);
+  assert.deepEqual([...new Set(included.events.map(item => item.category))].sort(), ['包装', '检测'].sort());
+  const cleared = await filteredGraph({ mode: 'include', categories: [] });
+  assert.equal(cleared.eventPage.total, 0);
+  assert.ok(cleared.eventCategories.length > 0, 'Empty selection must retain the category choices');
+  const excluded = await filteredGraph({ mode: 'exclude', categories: ['检测'] });
+  assert.ok(excluded.events.every(item => item.category !== '检测'));
+  const graphTarget = graph.entities.find(item => item.name === entity);
+  const entityGraph = await filteredGraph({ mode: 'exclude', categories: [] }, [graphTarget.id]);
+  assert.ok(entityGraph.eventPage.total > graphBatchSize, 'Entity fixture must be paginated');
+  assert.ok(entityGraph.events.every(item => item.entityIds.includes(graphTarget.id)));
+  const graphEntityPreview = await api(`/api/entities/${graphTarget.id}?eventLimit=${graphBatchSize}`);
+  assert.equal(graphEntityPreview.entity.eventCount, entityGraph.eventPage.total);
+  assert.equal(graphEntityPreview.events.length, graphBatchSize);
+
+  await verifyLibraryMcp(api, profile, project, event, asphaltEntity?.id);
+  const graphModeButton = label => evaluate(label => {
+    const button = [...document.querySelectorAll('[role="group"] button')]
+      .find(element => element.textContent.trim() === label);
+    if (!button) return false;
+    button.click();
+    return true;
+  }, label);
+  await evaluate(() => localStorage.removeItem('sag:hypergraph:mode'));
   contents.reload();
   await until(() => evaluate(() => {
-    const tab = Array.from(document.querySelectorAll('.chem-workspace-tabs button'))
+    const tab = [...document.querySelectorAll('.chem-workspace-tabs button')]
       .find(item => /^(知识超图|Hypergraph)$/.test(item.textContent.trim()));
     if (!tab || tab.disabled) return false;
     tab.click();
     return true;
-  }), 'Could not open V1 Hypergraph tab');
-  await until(() => evaluate(event => {
-    return Array.from(document.querySelectorAll('.react-flow__node'))
-      .some(node => node.textContent.includes(event) && node.getBoundingClientRect().width > 0);
-  }, event), 'V1 Hypergraph did not render the imported event');
-
+  }), 'Could not open Hypergraph tab');
+  const pagination = '.atlas-graph-page-controls';
+  const pageIds = () => evaluate(selector => {
+    const panel = document.querySelector(selector);
+    const listButton = panel?.querySelector('button[aria-expanded]');
+    if (listButton?.getAttribute('aria-expanded') === 'false') listButton.click();
+    return [...(panel?.querySelectorAll('[data-graph-page-event]') ?? [])].map(item => item.dataset.graphPageEvent);
+  }, pagination);
+  const clickPageButton = (label) => evaluate((selector, pattern) => {
+    const button = [...(document.querySelector(selector)?.querySelectorAll('button') ?? [])]
+      .find(item => new RegExp(pattern).test(item.getAttribute('aria-label') || ''));
+    if (button?.disabled || !button) return false;
+    button.click();
+    return true;
+  }, pagination, label);
+  const firstPageIds = await until(async () => {
+    const ids = await pageIds();
+    return ids.length === graphBatchSize ? ids : undefined;
+  }, 'The page menu did not expose every event in the batch');
+  assert.ok(await evaluate(() => {
+    const options = [...document.querySelectorAll('[data-sag-entity-type-panel] [role="group"] button')];
+    return /事件类型|Event types/.test(options[0]?.textContent) && options[0]?.getAttribute('aria-pressed') === 'true';
+  }), 'The event types must be the default tab at the left');
+  await evaluate(() => document.querySelector('.atlas-graph-page-counter').click());
+  await evaluate(() => [...document.querySelectorAll('.atlas-orbital-tools button')]
+    .find(button => /^(图谱全屏|Graph fullscreen)$/.test(button.getAttribute('aria-label'))).click());
+  await until(() => evaluate(() => {
+    const graph = document.querySelector('[data-graph-fullscreen="true"]');
+    if (!graph) return false;
+    const bounds = graph.getBoundingClientRect();
+    return bounds.width >= innerWidth - 1 && bounds.height >= innerHeight - 1;
+  }), 'Fullscreen did not fill the viewport with the graph');
+  await pageIds();
+  await evaluate(() => document.querySelector('[data-graph-page-event]')?.click());
+  await until(() => evaluate(() => {
+    const drawer = document.querySelector('[data-sag-detail-drawer]');
+    if (!drawer) return false;
+    const bounds = drawer.getBoundingClientRect();
+    return drawer.contains(document.elementFromPoint(bounds.right - 18, bounds.top + 38));
+  }), 'Event details should stay available above the fullscreen graph');
+  await evaluate(() => [...document.querySelectorAll('[data-sag-detail-drawer] button')]
+    .find(button => /^(关闭|Close)$/.test(button.textContent.trim()))?.click());
+  await evaluate(() => [...document.querySelectorAll('.atlas-orbital-tools button')]
+    .find(button => /^(退出图谱全屏|Exit graph fullscreen)$/.test(button.getAttribute('aria-label')))?.click());
+  await until(() => evaluate(() => Boolean(document.querySelector('[data-graph-fullscreen="false"]'))),
+    'Could not exit fullscreen back to the workspace');
+  const supportsWebGL = await evaluate(() => {
+    const canvas = document.createElement('canvas');
+    const context = canvas.getContext('webgl2');
+    context?.getExtension('WEBGL_lose_context')?.loseContext();
+    return Boolean(context);
+  });
+  if (supportsWebGL) {
+    await until(() => evaluate(() => [...document.querySelectorAll('[role="group"] button')]
+      .some(button => button.textContent.trim() === '3D' && button.getAttribute('aria-pressed') === 'true')),
+    'Knowledge hypergraph did not default to 3D');
+    await until(() => evaluate(() => Boolean(document.querySelector('[data-graph-3d="ready"] canvas'))),
+      '3D graph did not create a WebGL canvas');
+    await until(() => evaluate(() => Boolean(document.querySelector(
+      '[data-orbital-mode="plates"] .sag-orbital-label [data-event-category]'
+    ))), '3D planet did not render imported event categories');
+    await until(() => evaluate(() => {
+      const count = document.querySelector('.atlas-orbital-legend span:last-child')?.textContent.match(/\d+/)?.[0];
+      return Number(count) > 0;
+    }), '3D planet should show related nodes on the outer orbit');
+    await until(() => evaluate(size => [...document.querySelectorAll('.atlas-orbital-legend span')]
+      .some(label => new RegExp('^(事件|Events) ' + size + '$').test(label.textContent)), graphBatchSize), 'The 3D render cap hid events on the current page');
+    assert.ok(await clickPageButton('^(下一批事件|Next batch)$'));
+    await until(async () => {
+      const ids = await pageIds();
+      return ids.length > 0 && ids.length <= graphBatchSize && ids.every(id => !firstPageIds.includes(id));
+    }, 'The 3D next button did not load a disjoint database page');
+    assert.ok(await clickPageButton('^(上一批事件|Previous batch)$'));
+    await until(async () => (await pageIds()).join() === firstPageIds.join(), 'The previous page did not restore its original order');
+    await holdNextDrawerFetch(evaluate, 'events');
+    await evaluate(() => {
+      const canvas = document.querySelector('[data-orbital-mode="plates"] canvas');
+      if (!canvas) throw new Error('No orbital canvas to select');
+      window.__sagOrbitCanvas = canvas;
+      for (const key of ['ArrowRight', 'Enter']) canvas.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }));
+    });
+    await until(() => evaluate(() => Boolean(document.querySelector('[data-sag-detail-state="loading"] [role="status"]'))),
+      'The event drawer did not open while its request was held');
+    await evaluate(() => window.__releaseDrawerFetch());
+    await until(() => evaluate(() => Boolean(document.querySelector('[data-sag-detail-state="loaded"]'))),
+      'The event drawer did not render the response');
+    await delay(350);
+    assert.ok(await evaluate(() => window.__sagOrbitCanvas === document.querySelector('[data-orbital-mode="plates"] canvas')),
+      'Selecting an event replaced its WebGL canvas');
+    await evaluate(() => Array.from(document.querySelectorAll('[data-sag-detail-drawer] button'))
+      .find(button => /^(关闭|Close)$/.test(button.textContent.trim()))?.click());
+    await until(() => evaluate(() => !document.querySelector('[data-sag-detail-drawer]')), '3D event drawer did not close');
+    await holdNextDrawerFetch(evaluate, 'events');
+    await evaluate(() => {
+      for (const key of ['Escape', 'ArrowRight', 'Enter']) {
+        window.__sagOrbitCanvas.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }));
+      }
+    });
+    await until(() => evaluate(() => Boolean(document.querySelector('[data-sag-detail-state="loading"]'))),
+      'The second event did not open a drawer');
+    await evaluate(() => [...document.querySelectorAll('[data-sag-detail-drawer] button')]
+      .find(button => /^(关闭|Close)$/.test(button.textContent.trim())).click());
+    assert.ok(await evaluate(() => window.__heldDrawerSignal.aborted), 'Closing the drawer did not cancel its outstanding request');
+    await evaluate(() => window.__releaseDrawerFetch());
+    await delay(150);
+    assert.ok(await evaluate(() => !document.querySelector('[data-sag-detail-drawer]')),
+      'A late response reopened a closed event drawer');
+    await evaluate(() => [...document.querySelectorAll('.atlas-orbital-tools button')]
+      .find(button => /切换到双轨道|Switch to dual orbit/.test(button.getAttribute('aria-label')))?.click());
+    await until(() => evaluate(() => Boolean(document.querySelector('[data-orbital-mode="nodes"] canvas'))),
+      '3D dual-orbit mode did not render');
+    assert.ok(await evaluate(() => window.__sagOrbitCanvas === document.querySelector('[data-orbital-mode="nodes"] canvas')),
+      'Switching 3D styles replaced the WebGL canvas');
+    await evaluate(() => document.querySelector('[data-graph-canvas="orbital-3d"]')
+      .dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+    await holdNextDrawerFetch(evaluate, 'entities');
+    await until(() => selectGraphEntityByKeyboard(evaluate, entity), 'The fixture entity was not selectable in 3D');
+    await until(() => evaluate(name => document.querySelector('[data-sag-detail-state="loading"] h2')?.textContent.trim() === name, entity),
+      'The entity drawer did not show the selected entity before its response');
+    await evaluate(() => window.__releaseDrawerFetch());
+    await until(() => evaluate(() => Boolean(document.querySelector('[data-sag-detail-state="loaded"]'))),
+      'The entity drawer did not load its related events');
+    await until(() => evaluate(() => {
+      const drawer = document.querySelector('[data-sag-detail-state="loaded"]');
+      const more = [...(drawer?.querySelectorAll('button') ?? [])]
+        .find(button => /^(显示更多事件|Show more events)$/.test(button.textContent.trim()));
+      if (!more) return false;
+      more.click();
+      return true;
+    }), 'The entity drawer cannot display the rest of its events');
+    await until(() => evaluate(total => [...document.querySelectorAll('.atlas-graph-toolbar span')]
+      .some(span => span.textContent.includes(String(total))), entityGraph.eventPage.total), '3D entity selection did not load its full linked event count');
+    await until(async () => {
+      const ids = await pageIds();
+      return ids.length === graphBatchSize && ids.every(id => entityGraph.events.some(event => event.id === id));
+    }, '3D entity selection did not render the first batch of its real linked events');
+    await evaluate(() => [...document.querySelectorAll('[data-sag-detail-drawer] button')]
+      .find(button => /^(关闭|Close)$/.test(button.textContent.trim()))?.click());
+    assert.ok(await clickPageButton('^(下一批事件|Next batch)$'));
+    await until(async () => {
+      const ids = await pageIds();
+      return ids.length > 0 && ids.every(id => !entityGraph.events.some(event => event.id === id));
+    }, 'The entity graph did not load related events beyond the first batch');
+    await evaluate(() => [...document.querySelectorAll('.atlas-graph-toolbar button')]
+      .find(button => /退出关联事件视图|Exit linked events view/.test(button.getAttribute('aria-label')))?.click());
+    await until(async () => (await pageIds()).join() === firstPageIds.join(), 'Closing entity scope did not restore the overview page');
+    assert.ok(await graphModeButton('2D'), 'Could not return to 2D');
+    await until(() => evaluate(() => !document.querySelector('[data-graph-3d]')), '3D scene was not released');
+    console.log('WebGL2 graph mounted and released');
+  }
+  await until(() => graphModeButton('2D'), 'Could not select the original 2D view');
+  await until(() => evaluate(event => [...document.querySelectorAll('.react-flow__node')].some(node =>
+    node.textContent.includes(event) && node.getBoundingClientRect().width > 0), event), 'Original 2D did not render the imported event');
+  assert.equal(await evaluate(() => document.querySelector('[data-graph-renderer] select')?.value), 'columns');
+  assert.ok(await evaluate(() => {
+    const toolbar = document.querySelector('.atlas-graph-toolbar');
+    return toolbar && !/高频化工品|高关联事件|换一批|自动重排|全部事件分类|展示事件|重置|Shuffle|Reset/.test(toolbar.textContent);
+  }), 'Removed hypergraph commands still render');
+  assert.ok(await graphModeButton('事件类型') || await graphModeButton('Event types'), 'Left sidebar lacks event types');
+  assert.ok(await evaluate(() => [...document.querySelectorAll('[data-sag-entity-type-panel] input[type="checkbox"]')]
+    .every(input => input.checked)), 'All event categories should show as checked initially');
+  await evaluate(() => [...document.querySelectorAll('[data-sag-entity-type-panel] button')]
+    .find(button => /^(清空|Clear)$/.test(button.textContent.trim())).click());
+  await until(() => evaluate(() => {
+    const panel = document.querySelector('[data-sag-entity-type-panel]');
+    const label = [...(panel?.querySelectorAll('label') ?? [])].find(item => item.querySelector('[title="检测"]'));
+    const category = label?.querySelector('input');
+    if (!category) return false;
+    category.click();
+    return true;
+  }), 'Sidebar did not show a category from outside the initial viewport');
+  await until(() => evaluate(() => {
+    const labels = [...document.querySelectorAll('[data-graph-renderer="atlas-2d"] [data-event-category]')];
+    return labels.length > 0 && labels.every(label => label.textContent === '检测');
+  }), 'Event category filter did not replace the 2D graph');
+  await evaluate(() => document.querySelector('[data-sag-entity-type-panel] span[title="包装"]')?.closest('label')?.querySelector('input')?.click());
+  await until(() => evaluate(() => {
+    const labels = [...document.querySelectorAll('[data-graph-renderer="atlas-2d"] [data-event-category]')];
+    return labels.some(label => label.textContent === '检测') && labels.some(label => label.textContent === '包装');
+  }), 'Multi-selection did not display both categories');
+  await evaluate(() => [...document.querySelectorAll('[data-sag-entity-type-panel] button')]
+    .find(button => /^(显示全部|Show all)$/.test(button.textContent.trim())).click());
+  assert.ok(await evaluate(() => [...document.querySelectorAll('[data-sag-entity-type-panel] input[type="checkbox"]')]
+    .every(input => input.checked)), 'Show all did not check every event category');
+  assert.ok(await graphModeButton('实体类型') || await graphModeButton('Entity types'), 'Left sidebar cannot switch to entity types');
+  await evaluate(() => {
+    window.__sagSmokeWebGL2 = Object.getOwnPropertyDescriptor(window, 'WebGL2RenderingContext');
+    Object.defineProperty(window, 'WebGL2RenderingContext', { configurable: true, value: undefined });
+  });
+  assert.ok(await graphModeButton('3D'), 'Could not check 3D fallback');
+  await until(() => evaluate(() => Array.from(document.querySelectorAll('[role="status"]'))
+    .some(item => /已返回 2D|Returned to 2D/.test(item.textContent))), 'Missing 3D fallback message');
+  await evaluate(() => {
+    const original = window.__sagSmokeWebGL2;
+    if (original) Object.defineProperty(window, 'WebGL2RenderingContext', original);
+    else delete window.WebGL2RenderingContext;
+    delete window.__sagSmokeWebGL2;
+  });
+  console.log('WebGL-unavailable fallback passed');
   await evaluate(() => {
     const tab = Array.from(document.querySelectorAll('.chem-workspace-tabs button'))
       .find(item => /^(产业链图谱|Chain atlas)$/.test(item.textContent.trim()));
@@ -259,22 +638,55 @@ async function smoke(contents, origin, profile, mode) {
     match.click();
     return true;
   }), 'The sulfuric acid classification did not match its library entity');
-  await until(() => evaluate((standardName, aliasName) => {
-    const drawerTitle = document.querySelector('[data-sag-detail-drawer] h2')?.textContent.trim();
-    // Aggregated chemical knowledge uses the dictionary standard name in the drawer title.
-    if (drawerTitle === standardName) return true;
-    // Fallback for upgrade profiles that still open a raw entity picker.
-    const choice = Array.from(document.querySelectorAll('.chain-atlas-results .chain-atlas-matches button'))
-      .find(item => item.querySelector('strong')?.textContent.trim() === aliasName);
-    choice?.click();
-    return drawerTitle === aliasName;
-  }, sulfuricAcidStandardName, sulfuricAcid), 'The standard name did not resolve the imported English alias');
-  await evaluate(() => document.querySelector('[data-sag-detail-drawer] button')?.click());
+  await until(() => evaluate(name => document.querySelector('[data-sag-detail-drawer] h2')?.textContent.trim() === name,
+    sulfuricAcidStandardName), 'The standard name did not resolve the imported English alias');
+  {
+    await until(() => evaluate(() => {
+      const button = Array.from(document.querySelectorAll('[data-sag-detail-drawer] button'))
+        .find(item => /展开.*条原始记录|Expand.*original records/.test(item.textContent));
+      if (!button) return false;
+      button.click();
+      return true;
+    }), 'Aggregated detail did not offer original records');
+    await until(() => evaluate(name => document.querySelector('[data-sag-detail-drawer]')?.textContent.includes(name), sulfuricAcid),
+      'Aggregated detail did not preserve the imported alias');
+    await until(() => evaluate(() => {
+      const category = document.querySelector('[data-sag-detail-drawer] button[title="应用"]');
+      if (!category) return false;
+      category.click();
+      return true;
+    }), 'Aggregated detail did not offer the imported event category');
+    await until(() => evaluate(() => /关联事件（\d+\/\d+）|Related events \(\d+\/\d+\)/
+      .test(document.querySelector('[data-sag-detail-drawer]')?.textContent ?? '')), 'Event category filtering did not update the count');
+  }
+  await evaluate(() => Array.from(document.querySelectorAll('[data-sag-detail-drawer] button'))
+    .find(button => /^(关闭|Close)$/.test(button.textContent.trim()))?.click());
+  await until(() => evaluate(() => !document.querySelector('[data-sag-detail-drawer]')), 'Entity drawer did not close');
   await evaluate(() => document.querySelectorAll('.chain-atlas-tabs button')[0].click());
   await until(() => evaluate(() => {
     const heading = document.querySelector('.chain-atlas-index-heading')?.textContent ?? '';
     return /一次原料|Primary materials/.test(heading);
   }), 'Source tree did not reopen');
+  await until(() => enterAtlasSearch('天然气'), 'Natural gas search was unavailable');
+  await until(() => evaluate(() => {
+    const row = Array.from(document.querySelectorAll('.chain-atlas-results .chain-atlas-row'))
+      .find(item => item.querySelector('.chain-atlas-node-label')?.textContent === '天然气');
+    return row?.querySelectorAll('.chain-atlas-match').length === 1 &&
+      /查看知识|View knowledge/.test(row.querySelector('.chain-atlas-match').textContent);
+  }), 'Natural gas should have a single knowledge entry point');
+  const gasBundle = await api('/api/chain-atlas/knowledge', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ names: ['天然气'], projectId: project.id })
+  });
+  assert.ok(gasBundle.entities.some(record => record.type === '终端行业'),
+    'Original types must be retained inside the knowledge bundle');
+  assert.equal(new Set(gasBundle.events.map(record => record.id)).size, gasBundle.events.length);
+  await evaluate(() => document.querySelector('[aria-label="查看知识 天然气"], [aria-label="View knowledge 天然气"]')?.click());
+  await until(() => evaluate(() => document.querySelector('[data-sag-detail-drawer] h2')?.textContent.trim() === '天然气'),
+    'Natural gas material roles did not open their aggregated knowledge drawer');
+  await evaluate(() => Array.from(document.querySelectorAll('[data-sag-detail-drawer] button'))
+    .find(button => /^(关闭|Close)$/.test(button.textContent.trim()))?.click());
+  await until(() => evaluate(() => !document.querySelector('[data-sag-detail-drawer]')), 'Natural gas drawer did not close');
   await until(() => enterAtlasSearch('74-85-1'), 'Source search was unavailable');
   await until(() => evaluate(() => {
     const row = Array.from(document.querySelectorAll('.chain-atlas-results .chain-atlas-row'))
@@ -309,6 +721,337 @@ async function smoke(contents, origin, profile, mode) {
 
   if (mode !== 'read') fs.writeFileSync(baseline, JSON.stringify({ projectId: project.id, imported }));
   fs.writeFileSync(path.join(profile, `smoke-${mode}.ok`), origin + '\n');
+}
+
+async function holdNextDrawerFetch(evaluate, resource) {
+  await evaluate(resource => {
+    const fetchResponse = window.fetch.bind(window);
+    window.fetch = async (input, options) => {
+      if (!new URL(input, window.location.href).pathname.startsWith('/api/' + resource + '/')) {
+        return fetchResponse(input, options);
+      }
+      window.fetch = fetchResponse;
+      window.__heldDrawerSignal = options.signal;
+      const hold = new Promise(resolve => { window.__releaseDrawerFetch = resolve; });
+      const [response] = await Promise.all([fetchResponse(input, options), hold]);
+      return response;
+    };
+  }, resource);
+}
+
+async function verifyMultiBookImport(api) {
+  const headers = { 'Content-Type': 'application/json' };
+  const post = (url, input, status) => api(url, { method: 'POST', headers, body: JSON.stringify(input) }, status);
+  const { project } = await post('/api/projects', { name: '多文档导入测试' }, 201);
+  try {
+    const input = { sourceId: project.id, fileName: '多文档导出.json', format: 'json', content: JSON.stringify({
+      schemaVersion: 1, project: { name: 'SAG 导出' }, documents: [
+        { title: '产品资料', sourceName: '第一册', sourceAuthor: '作者甲', chunks: [
+          { id: '01', heading: '树脂产品', content: '一段原文对应两条事件。', events: [
+            { title: '外观检测', content: '检查外观。', entities: [{ entityType: '产品', entityName: '树脂' }] },
+            { title: '尺寸检测', content: '检查尺寸。' }
+          ] }
+        ], eventsWithoutChunk: [{ title: '资料摘要', content: '树脂产品测试摘要。' }] },
+        { title: '产品资料', sourceName: '第二册', content: '第二册原文。', chunks: [], eventsWithoutChunk: [] }
+      ]
+    }) };
+    const result = await post('/api/documents/import-structured', input, 201);
+    assert.equal(result.documentCount, 2);
+    assert.equal(result.chunkCount, 1);
+    assert.equal(result.eventCount, 3);
+    const { documents } = await api(`/api/projects/${project.id}/documents`);
+    assert.equal(documents.length, 2);
+    assert.ok(documents.some(item => item.sourceName === '第二册' && item.title === '产品资料'));
+    const id = documents.find(item => item.sourceAuthor === '作者甲').id;
+    const { chunks } = await api(`/api/documents/${id}/chunks`);
+    const { events } = await api(`/api/documents/${id}/events`);
+    assert.equal(chunks.length, 1);
+    assert.equal(events.filter(item => item.chunkId === chunks[0].id).length, 2);
+    assert.equal(events.find(item => item.title === '资料摘要').chunkId, null);
+    const related = await api(`/api/events/${events.find(item => item.title === '外观检测').id}`);
+    assert.equal(related.entities[0].name, '树脂');
+    assert.ok(related.event.titleEmbedding == null && related.event.contentEmbedding == null);
+    const entityDetail = await api(`/api/entities/${related.entities[0].id}`);
+    assert.ok(entityDetail.entity.embedding == null, 'Structured import generated a local vector');
+
+    const { job } = await post('/api/documents/import-structured/jobs', { ...input, appendToDocumentId: id }, 202);
+    await until(async () => {
+      const { job: current } = await api(`/api/documents/import-structured/jobs/${job.id}`);
+      return current.status === 'FAILED' && /多.*文档/.test(current.error);
+    }, 'Appending a multi-book export should not merge its books');
+    const append = await post('/api/documents/import-structured', {
+      ...input, appendToDocumentId: id,
+      content: JSON.stringify({ title: '补充内容', chunks: [{
+        key: '01', heading: '补充', content: '补充原文。',
+        event: { title: '补充检测', entities: [{ type: '产品', name: '树脂' }] }
+      }] })
+    }, 201);
+    assert.equal(append.documentId, id);
+    const { documents: afterAppend } = await api(`/api/projects/${project.id}/documents`);
+    assert.equal(afterAppend.length, 2);
+    const { chunks: appendedChunks } = await api(`/api/documents/${id}/chunks`);
+    assert.deepEqual(appendedChunks.map(item => item.rank), [0, 1]);
+  } finally {
+    await api(`/api/projects/${project.id}?permanent=true`, { method: 'DELETE' });
+  }
+}
+
+async function selectGraphEntityByKeyboard(evaluate, name) {
+  return evaluate(name => {
+    const canvas = document.querySelector('[data-graph-canvas="orbital-3d"]');
+    const labels = [...document.querySelectorAll('.sag-orbital-label')];
+    for (let index = 0; index < labels.length; index++) {
+      canvas.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+      const label = document.querySelector('.sag-orbital-label[data-active="true"][data-kind="entity"] span');
+      if (label?.textContent === name) {
+        canvas.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+        return true;
+      }
+    }
+    return false;
+  }, name);
+}
+
+async function verifyLibraryMcp(api, profile, project, eventTitle, entityId) {
+  const { settings } = await api('/api/settings/mcp');
+  const config = settings.clientConfigs[0].config.mcpServers.sag;
+  assert.equal(config.type, 'stdio');
+  assert.equal(config.command, process.execPath);
+  assert.equal(config.env.SAG_DESKTOP_MCP_PROFILE, profile);
+  assert.equal(config.env.SAG_DESKTOP_MCP_AUTO_LAUNCH, undefined, 'A smoke profile must not auto-launch the installed app');
+  assert.equal(path.basename(config.args[0]), 'desktop-server.js');
+  assert.ok(path.isAbsolute(config.command) && config.args.every(arg => path.isAbsolute(arg)));
+  assert.ok(!JSON.stringify(config).includes('SAG_MCP_SOURCE_ID'), 'Config still binds a project');
+  const backend = path.dirname(path.dirname(path.dirname(path.dirname(config.args[0]))));
+  const requireBackend = createRequire(path.join(backend, 'package.json'));
+  const { Client } = requireBackend('@modelcontextprotocol/sdk/client/index.js');
+  const { StdioClientTransport } = requireBackend('@modelcontextprotocol/sdk/client/stdio.js');
+  const client = new Client({ name: 'atlas-desktop-test', version: '1.0.0' });
+  const transport = new StdioClientTransport({ ...config, cwd: os.tmpdir(), stderr: 'pipe' });
+  transport.stderr?.on('data', buffer => process.stderr.write(buffer));
+  await client.connect(transport);
+  try {
+    const list = await client.listTools();
+    assert.deepEqual(list.tools.map(tool => tool.name).sort(), [
+      'sag_get_chunk', 'sag_get_entity', 'sag_get_event', 'sag_list_projects', 'sag_search'
+    ]);
+    const call = async (name, args = {}) => {
+      const result = await client.callTool({ name, arguments: args });
+      assert.ok(!result.isError, JSON.stringify(result.content));
+      return JSON.parse(result.content[0].text);
+    };
+    assert.ok((await call('sag_list_projects')).projects.some(item => item.id === project.id));
+    const results = await call('sag_search', { query: '沥青' });
+    assert.ok(results.matches.some(item => item.id === entityId && item.projectId === project.id));
+    const textMatch = results.matches.find(item => item.kind === 'chunk' && item.label === '建材目录');
+    assert.ok(textMatch, 'Full-text lookup failed for a word only in the original text');
+    assert.ok((await call('sag_get_chunk', { chunkId: textMatch.id })).chunks[0].content.includes('沥青'));
+    assert.equal((await call('sag_get_entity', { entityId })).entity.name, '沥青');
+    const eventResults = await call('sag_search', { query: eventTitle, projectId: project.id, limit: 1 });
+    assert.equal((await call('sag_get_event', { eventId: eventResults.matches[0].id })).event.title, eventTitle);
+    const scopeProjects = [];
+    const headers = { 'Content-Type': 'application/json' };
+    try {
+      for (const name of ['MCP scope two', 'MCP scope three']) {
+        const { project: temporary } = await api('/api/projects', {
+          method: 'POST', headers, body: JSON.stringify({ name })
+        }, 201);
+        scopeProjects.push(temporary);
+        await api('/api/documents/upload', { method: 'POST', headers,
+          body: JSON.stringify({ sourceId: temporary.id, fileName: name + '.md', content: '# 范围回归沥青检索\n\n沥青' })
+        }, 201);
+      }
+      const [secondProject, excludedProject] = scopeProjects;
+      const name = 'Renamed MCP scope';
+      await api(`/api/projects/${secondProject.id}`, { method: 'PATCH', headers, body: JSON.stringify({ name }) });
+      assert.ok((await call('sag_list_projects')).projects.some(item => item.id === secondProject.id && item.name === name));
+      const oneProject = await call('sag_search', { query: '沥青', projectId: secondProject.id });
+      assert.ok(oneProject.matches.length && oneProject.matches.every(item => item.projectId === secondProject.id));
+      const selected = await call('sag_search', { query: '沥青', projectIds: [project.id, secondProject.id], limit: 20 });
+      assert.deepEqual(new Set(selected.matches.map(match => match.projectId)), new Set([project.id, secondProject.id]));
+      const defaultScope = await call('sag_search', { query: '沥青', limit: 20 });
+      assert.ok(defaultScope.matches.some(item => item.projectId === excludedProject.id));
+    } finally {
+      for (const { id } of scopeProjects) await api(`/api/projects/${id}?permanent=true`, { method: 'DELETE' });
+    }
+    console.log('Packaged stdio config listed projects and read exact entities, events and source text from an unrelated working directory.');
+  } finally {
+    await client.close();
+  }
+}
+
+async function graphStress(contents, evaluate, api) {
+  await until(() => evaluate(() => document.querySelector('.chain-atlas-index')), 'Workspace did not mount');
+  const { projects } = await api('/api/mcp/projects');
+  const project = projects.find(item => item.name === '11月26日') ?? projects[0];
+  const route = `/api/projects/${project.id}/graph`;
+  await evaluate(() => {
+    localStorage.removeItem('sag:hypergraph:mode');
+    window.__graphFrames = 0;
+    window.__graphDraws = 0;
+    window.__graphFirstFrameDraws = 0;
+    const getContext = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = function (kind, ...options) {
+      if (kind !== 'webgl2') return getContext.call(this, kind, ...options);
+      window.__graphContextRequestedAt ??= performance.now();
+      const context = getContext.call(this, kind, ...options);
+      window.__graphContextReadyAt ??= performance.now();
+      return context;
+    };
+    for (const name of ['drawArrays', 'drawElements']) {
+      const draw = WebGL2RenderingContext.prototype[name];
+      WebGL2RenderingContext.prototype[name] = function (...args) {
+        window.__graphDraws += 1;
+        return draw.apply(this, args);
+      };
+    }
+    const original = WebGL2RenderingContext.prototype.clear;
+    WebGL2RenderingContext.prototype.clear = function (...args) {
+      window.__graphFrames += 1;
+      window.__graphFirstClearAt ??= performance.now();
+      if (window.__graphFrames === 2) window.__graphFirstFrameDraws = window.__graphDraws;
+      return original.apply(this, args);
+    };
+    window.__graphOpenedAt = performance.now();
+    [...document.querySelectorAll('.chem-workspace-tabs button')]
+      .find(button => /知识超图|Hypergraph/.test(button.textContent)).click();
+  });
+  const firstFrameMs = await evaluate(() => new Promise((resolve, reject) => {
+    function check() {
+      const elapsed = Math.round(performance.now() - window.__graphOpenedAt);
+      if (document.querySelector('[data-graph-canvas-state="ready"]')) {
+        resolve(elapsed);
+      } else if (elapsed > 10_000) {
+        reject(new Error('3D did not draw within 10 seconds'));
+      } else {
+        requestAnimationFrame(check);
+      }
+    }
+    requestAnimationFrame(check);
+  }));
+  const firstFrameDraws = await evaluate(() => window.__graphFirstFrameDraws || window.__graphDraws);
+  const coldStages = await evaluate(() => ({
+    contextRequestMs: Math.round(window.__graphContextRequestedAt - window.__graphOpenedAt),
+    contextSetupMs: Math.round(window.__graphContextReadyAt - window.__graphContextRequestedAt),
+    clearMs: Math.round(window.__graphFirstClearAt - window.__graphOpenedAt),
+    requests: performance.getEntriesByType('resource')
+      .filter(entry => entry.startTime >= window.__graphOpenedAt && /\/(graph|ProjectGraph3D-)/.test(entry.name))
+      .map(entry => [new URL(entry.name).pathname.split('/').at(-1), Math.round(entry.duration)])
+  }));
+  const firstNodeMs = await evaluate(() => new Promise((resolve, reject) => {
+    const canvas = document.querySelector('[data-graph-canvas-state="ready"]');
+    const { x, y, width, height } = canvas.getBoundingClientRect();
+    const start = performance.now();
+    const point = { clientX: x + width / 2, clientY: y + height / 2, bubbles: true };
+    canvas.dispatchEvent(new PointerEvent('pointerdown', point));
+    canvas.dispatchEvent(new PointerEvent('pointerup', point));
+    function check() {
+      const elapsed = Math.round(performance.now() - start);
+      if (document.querySelector('[data-sag-detail-drawer]')) resolve(elapsed);
+      else if (elapsed > 10_000) reject(new Error('The first 3D click did not open an event'));
+      else requestAnimationFrame(check);
+    }
+    check();
+  }));
+  await evaluate(() => [...document.querySelectorAll('[data-sag-detail-drawer] button')]
+    .find(button => /^(关闭|Close)$/.test(button.textContent.trim())).click());
+  await evaluate(() => document.querySelector('[data-graph-canvas="orbital-3d"]')
+    .dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+  const searchUiMs = await evaluate(() => new Promise((resolve, reject) => {
+    const input = document.querySelector('input[placeholder="搜索切片、实体或事件"], input[placeholder="Search chunks, entities or events"]');
+    const start = performance.now();
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, '沥青');
+    input.dispatchEvent(new InputEvent('input', { bubbles: true, data: '沥青' }));
+    function check() {
+      const elapsed = Math.round(performance.now() - start);
+      if ([...input.parentElement.querySelectorAll('button')].some(button => button.textContent.includes('沥青'))) resolve(elapsed);
+      else if (elapsed > 10_000) reject(new Error('Search suggestions were not shown'));
+      else requestAnimationFrame(check);
+    }
+    check();
+  }));
+  await evaluate(() => document.querySelector('button[aria-label="清除图谱搜索"], button[aria-label="Clear graph search"]').click());
+  const elapsed = async (run) => {
+    const start = performance.now();
+    const value = await run();
+    return [value, Math.round(performance.now() - start)];
+  };
+  const [suggestions, suggestionsMs] = await elapsed(() => api(route + '/suggestions?q=' + encodeURIComponent('沥青')));
+  const id = suggestions.suggestions.find(item => item.kind === 'entity').id;
+  const [, detailMs] = await elapsed(() => api(`/api/entities/${id}?eventLimit=48`));
+  const readPage = (input) => api(route, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ...input, page: 1, limit: graphBatchSize }) });
+  const [, entityPageMs] = await elapsed(() => readPage({ entityIds: [id] }));
+  const [, queryPageMs] = await elapsed(() => readPage({ query: '沥青' }));
+  console.log(JSON.stringify({ firstFrameMs, firstFrameDraws, firstNodeMs, searchUiMs, suggestionsMs, detailMs, entityPageMs, queryPageMs, coldStages }));
+  const idleFrames = async () => {
+    await delay(300);
+    const before = await evaluate(() => window.__graphFrames);
+    await delay(700);
+    return await evaluate(() => window.__graphFrames) - before;
+  };
+  const baselineFrames = await idleFrames();
+  let transitionMax = 0;
+  for (const title of ['生产工艺', '应用领域', '生产企业', '生产工艺']) {
+    await evaluate(() => [...document.querySelectorAll('[data-sag-entity-type-panel] button')]
+      .find(button => /^(清空|Clear)$/.test(button.textContent.trim())).click());
+    await until(() => evaluate(() => [...document.querySelectorAll('[data-sag-entity-type-panel] input[type="checkbox"]')]
+      .every(input => !input.checked)), 'Category selection did not clear');
+    const start = await evaluate(title => {
+      const input = [...document.querySelectorAll('[data-sag-entity-type-panel] label')]
+        .find(label => [...label.querySelectorAll('[title]')].some(item => item.title === title))?.querySelector('input');
+      if (!input) throw new Error('Missing test category ' + title);
+      const start = performance.now();
+      input.click();
+      return start;
+    }, title);
+    const stage = await until(() => evaluate((title, size) => {
+      const labels = [...document.querySelectorAll('.sag-orbital-label [data-event-category]')];
+      if (labels.length !== size || !labels.every(label => label.textContent === title)) return 0;
+      return performance.now();
+    }, title, graphBatchSize), 'Changing the category did not render all events for ' + title);
+    transitionMax = Math.max(transitionMax, Math.round(stage - start));
+  }
+  const zoomFrame = await evaluate(() => {
+    const canvas = document.querySelector('[data-graph-canvas="orbital-3d"]');
+    for (let index = 0; index < 35; index++) {
+      canvas.dispatchEvent(new WheelEvent('wheel', { deltaY: 150, cancelable: true }));
+    }
+    return window.__graphFrames;
+  });
+  await until(() => evaluate(before => window.__graphFrames > before, zoomFrame), 'Zoom did not request a frame');
+  let afterZoomIdleFrames = await idleFrames();
+  if (afterZoomIdleFrames > 0) afterZoomIdleFrames = await idleFrames();
+  const box = await evaluate(() => {
+    const bounds = document.querySelector('[data-graph-canvas="orbital-3d"]').getBoundingClientRect();
+    return { x: Math.round(bounds.x + bounds.width / 2 - 45), y: Math.round(bounds.y + bounds.height / 2 - 45), width: 90, height: 90 };
+  });
+  const image = await contents.capturePage(box);
+  const pixels = image.toBitmap();
+  let litPlanetPixels = 0;
+  for (let index = 0; index < pixels.length; index += 4) {
+    const [blue, green, red] = [pixels[index], pixels[index + 1], pixels[index + 2]];
+    if (Math.max(red, green, blue) > 95 && Math.max(red, green, blue) - Math.min(red, green, blue) > 32) {
+      litPlanetPixels += 1;
+    }
+  }
+  const metrics = { idleFrames700ms: baselineFrames, slowestCategoryMs: transitionMax, afterZoomIdleFrames700ms: afterZoomIdleFrames, litPlanetPixels };
+  console.log(JSON.stringify(metrics));
+  if (!process.env.SAG_GRAPH_METRICS_ONLY) {
+    assert.equal(baselineFrames, 0, 'A stationary scene should not keep drawing');
+    assert.equal(afterZoomIdleFrames, 0, 'The idle draw loop should stop again after zooming');
+    assert.ok(litPlanetPixels > 100, 'The furthest zoom clipped the planet');
+  }
+  const lostContext = await evaluate(() => {
+    const canvas = document.querySelector('[data-graph-canvas="orbital-3d"]');
+    const extension = canvas.getContext('webgl2')?.getExtension('WEBGL_lose_context');
+    if (extension) extension.loseContext();
+    else canvas.dispatchEvent(new Event('webglcontextlost', { cancelable: true }));
+    return Boolean(extension);
+  });
+  await until(() => evaluate(() => Boolean(document.querySelector('[data-graph-renderer="atlas-2d"]'))), 'Context loss did not fall back to a usable graph');
+  console.log(lostContext ? 'Recovered from actual WebGL context loss by switching to 2D.' : 'Verified 2D fallback for a WebGL context loss event.');
+
 }
 
 module.exports = { smoke };

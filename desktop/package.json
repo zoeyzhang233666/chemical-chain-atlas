@@ -1,7 +1,7 @@
 {
   "name": "sag-v1-desktop",
   "productName": "化工产业链图谱",
-  "version": "0.1.3",
+  "version": "0.1.16",
   "private": true,
   "description": "Chemical Supply Chain Atlas for SAG V1",
   "author": "ChemCloud",
