@@ -276,7 +276,6 @@ function AppShell() {
   const [isLeftRailCollapsed, setIsLeftRailCollapsed] = useState(() =>
     loadStoredBoolean(LEFT_RAIL_COLLAPSED_STORAGE_KEY, false),
   );
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const refreshedUploadJobsRef = useRef<Set<string>>(new Set());
 
   const selectedProject = useMemo(
@@ -919,56 +918,6 @@ function AppShell() {
     }
   }
 
-  async function handleUploadFiles(files: File[]) {
-    if (!selectedProjectId) {
-      setError(
-        t(
-          "请先创建或选择项目，再添加文档。",
-          "Create or select a project before adding documents.",
-        ),
-      );
-      return;
-    }
-    if (files.length === 0) {
-      return;
-    }
-    const invalidFile = files.find((file) => {
-      const extension = file.name.includes(".")
-        ? file.name.slice(file.name.lastIndexOf(".")).toLowerCase()
-        : "";
-      return (
-        ![".md", ".txt"].includes(extension) ||
-        file.size === 0 ||
-        file.size > 5 * 1024 * 1024
-      );
-    });
-    if (invalidFile) {
-      setError(
-        t(
-          `文件「${invalidFile.name}」不符合要求：只支持非空 .md/.txt，单个文件不超过 5MB。`,
-          `File "${invalidFile.name}" is invalid: only non-empty .md/.txt files up to 5 MB are supported.`,
-        ),
-      );
-      return;
-    }
-    try {
-      setError("");
-      for (const file of files) {
-        const content = await file.text();
-        const response = await api.createUploadJob({
-          sourceId: selectedProjectId,
-          title: file.name.replace(/\.[^.]+$/, ""),
-          fileName: file.name,
-          content,
-        });
-        refreshedUploadJobsRef.current.delete(response.job.id);
-        setUploadJobs((current) => [response.job, ...current].slice(0, 20));
-      }
-    } catch (err) {
-      setError(getErrorMessage(err));
-    }
-  }
-
   async function handleStructuredImport(input: {
     title?: string;
     fileName?: string;
@@ -1573,14 +1522,11 @@ function AppShell() {
                 isProjectAssetDataLoading={isAnyProjectAssetDataLoading(projectAssetDataStatus)}
                 resultView={resultView}
                 showArchivedDocuments={showArchivedDocuments}
-                hasActiveUploads={hasActiveUploads}
                 uploadJobs={uploadJobs}
                 isUploadQueueExpanded={isUploadQueueExpanded}
                 searchQuery={searchQuery}
                 searchResult={assetSearch?.projectId === selectedProjectId ? assetSearch : null}
                 isSearching={isSearching}
-                fileInputRef={fileInputRef}
-                onUploadFiles={(files) => void handleUploadFiles(files)}
                 onImportStructured={handleStructuredImport}
                 onImportStructuredFile={handleStructuredImportFile}
                 onExportProject={(format, profile, split, maxBytes) =>
@@ -2242,14 +2188,11 @@ function ProjectDocumentsWorkspace(props: {
   isProjectAssetDataLoading: boolean;
   resultView: ResultView;
   showArchivedDocuments: boolean;
-  hasActiveUploads: boolean;
   uploadJobs: UploadJobRecord[];
   isUploadQueueExpanded: boolean;
   searchQuery: string;
   searchResult: { query: string; matches: ProjectGraphSuggestionRecord[] } | null;
   isSearching: boolean;
-  fileInputRef: React.RefObject<HTMLInputElement | null>;
-  onUploadFiles: (files: File[]) => void;
   onImportStructured: (input: {
     title?: string;
     fileName?: string;
@@ -2766,18 +2709,6 @@ function ProjectDocumentsWorkspace(props: {
               <Download className="h-4 w-4" />
               {t("下载", "Download")}
             </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => props.fileInputRef.current?.click()}
-            >
-              {props.hasActiveUploads ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
-              ) : (
-                <Upload className="h-4 w-4" />
-              )}
-              {t("添加文档", "Add document")}
-            </Button>
             <Button size="sm" onClick={() => openManualImport("new")}>
               <Plus className="h-4 w-4" />
               {t(
@@ -2788,19 +2719,6 @@ function ProjectDocumentsWorkspace(props: {
           </div>
         ) : null}
       </div>
-
-      <input
-        ref={props.fileInputRef}
-        type="file"
-        className="hidden"
-        multiple
-        accept=".md,.txt,text/markdown,text/plain"
-        onChange={(event) => {
-          const files = Array.from(event.target.files ?? []);
-          event.currentTarget.value = "";
-          props.onUploadFiles(files);
-        }}
-      />
 
       {!props.project ? (
         <div className="flex min-h-0 flex-1 items-center justify-center p-6">

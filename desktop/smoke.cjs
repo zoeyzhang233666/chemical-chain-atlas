@@ -232,6 +232,10 @@ async function smoke(contents, origin, profile, mode) {
       row.click();
       return true;
     }, imported[0].title), 'The large package document was not visible in the asset list');
+    const assetActions = await evaluate(() => [...document.querySelectorAll('main button')]
+      .map(button => button.textContent.trim()));
+    assert.ok(assetActions.some(label => /^(导入 JSON \/ CSV \/ MD 结构化数据|Import JSON \/ CSV \/ MD structured data)$/.test(label)));
+    assert.ok(!assetActions.some(label => /^(添加文档|Add document)$/.test(label)));
     await until(() => evaluate(() => {
       const button = Array.from(document.querySelectorAll('.chem-assets-rail button'))
         .find(item => /^(重命名|Rename)$/.test(item.textContent.trim()));
