@@ -231,12 +231,25 @@ async function smoke(contents, origin, profile, mode) {
     await until(() => evaluate(() => Boolean(document.querySelector('[data-graph-canvas-state="ready"]'))),
       '3D graph did not draw its first frame');
     await evaluate(() => {
+      const fetchResponse = window.fetch.bind(window);
+      window.fetch = async (input, options) => {
+        if (!new URL(input, window.location.href).pathname.startsWith('/api/events/')) {
+          return fetchResponse(input, options);
+        }
+        window.fetch = fetchResponse;
+        const pending = new Promise(resolve => { window.__releaseEventDrawer = resolve; });
+        const [response] = await Promise.all([fetchResponse(input, options), pending]);
+        return response;
+      };
       const canvas = document.querySelector('[data-graph-canvas-state="ready"]');
       window.__sagOrbitCanvas = canvas;
       for (const key of ['ArrowRight', 'Enter']) canvas.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }));
     });
-    await until(() => evaluate(() => Boolean(document.querySelector('[data-sag-detail-drawer]'))),
-      'The first selection after opening 3D did not open an event');
+    await until(() => evaluate(() => Boolean(document.querySelector('[data-sag-detail-state="loading"] [role="status"]'))),
+      'The first 3D selection did not open the event drawer before its response');
+    await evaluate(() => window.__releaseEventDrawer());
+    await until(() => evaluate(() => Boolean(document.querySelector('[data-sag-detail-state="loaded"]'))),
+      'The event drawer did not render the response');
     await until(() => evaluate(() => Boolean(document.querySelector(
       '[data-orbital-mode="plates"] .sag-orbital-label [data-event-category]'
     ))), '3D planet did not render imported event categories');

@@ -1101,7 +1101,7 @@ export async function getEventDetail(input: {
     return null;
   }
   const event = eventFromRow(eventResult.rows[0]);
-  const entityResult = await pool.query(
+  const relatedEntities = pool.query(
     `
       select ent.id, ent.source_id, ent.type, ent.name, ent.normalized_name
       from event_entities ee
@@ -1113,8 +1113,8 @@ export async function getEventDetail(input: {
     `,
     [input.eventId, input.tenantId]
   );
-  const chunkResult = event.chunkId
-    ? await pool.query(
+  const relatedChunk = event.chunkId
+    ? pool.query(
         `
           select c.id, c.source_id, c.document_id, c.heading, c.content, c.rank
           from source_chunks c
@@ -1127,6 +1127,7 @@ export async function getEventDetail(input: {
         [event.chunkId, input.tenantId]
       )
     : { rows: [] };
+  const [entityResult, chunkResult] = await Promise.all([relatedEntities, relatedChunk]);
   const row = eventResult.rows[0] as Record<string, unknown>;
 
   return {

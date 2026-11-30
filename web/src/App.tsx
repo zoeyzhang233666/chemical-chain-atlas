@@ -1,5 +1,6 @@
 import {
   lazy,
+  startTransition,
   Suspense,
   useCallback,
   useEffect,
@@ -163,8 +164,10 @@ type DetailDrawer =
     }
   | { type: "citation"; citation: AnswerCitation }
   | { type: "chunk"; detail: ChunkDrawerDetail }
+  | { type: "pending"; kind: "event" | "entity"; title: string; request: AbortController; error?: string }
   | null;
 type ActiveDetailDrawer = Exclude<DetailDrawer, null>;
+type LoadedDetailDrawer = Exclude<ActiveDetailDrawer, { type: "pending" }>;
 type GraphFocus = {
   key: string;
   query: string;
@@ -277,7 +280,8 @@ function AppShell() {
   const [contextPanelMode, setContextPanelMode] =
     useState<ContextPanelMode>("process");
   const [drawer, setDrawer] = useState<DetailDrawer>(null);
-  const [drawerHistory, setDrawerHistory] = useState<ActiveDetailDrawer[]>([]);
+  const [drawerHistory, setDrawerHistory] = useState<LoadedDetailDrawer[]>([]);
+  const drawerRequest = useRef<AbortController | null>(null);
   const [showArchivedProjects, setShowArchivedProjects] = useState(false);
   const [showArchivedDocuments, setShowArchivedDocuments] = useState(false);
   const [newProjectName, setNewProjectName] = useState("");
@@ -1927,16 +1931,19 @@ function AppShell() {
   }
 
   function rememberCurrentDrawerForBackNavigation(currentDrawer: DetailDrawer) {
-    if (!currentDrawer) return;
+    if (!currentDrawer || currentDrawer.type === "pending") return;
     setDrawerHistory((history) => [...history, currentDrawer].slice(-20));
   }
 
-  function closeDetailDrawer() {
+  const closeDetailDrawer = useCallback(() => {
+    drawerRequest.current?.abort();
+    drawerRequest.current = null;
     setDrawer(null);
-    setDrawerHistory([]);
-  }
+    setDrawerHistory((history) => history.length ? [] : history);
+  }, []);
 
   function goBackDetailDrawer() {
+    drawerRequest.current?.abort();
     setDrawerHistory((history) => {
       const previousDrawer = history.at(-1);
       if (!previousDrawer) return history;
@@ -1945,9 +1952,33 @@ function AppShell() {
     });
   }
 
-  function focusGraphDrawerNode(nodeId: string) {
+  function beginDrawerLoad(kind: "event" | "entity", title: string, pushHistory?: boolean) {
+    drawerRequest.current?.abort();
+    const request = new AbortController();
+    drawerRequest.current = request;
+    if (pushHistory) rememberCurrentDrawerForBackNavigation(drawer);
+    else setDrawerHistory([]);
+    setDrawer({ type: "pending", kind, title, request });
+    return request;
+  }
+
+  function finishDrawerLoad(request: AbortController, result: LoadedDetailDrawer) {
+    if (request.signal.aborted) return;
+    startTransition(() => {
+      setDrawer((current) => current?.type === "pending" && current.request === request ? result : current);
+    });
+  }
+
+  function failDrawerLoad(request: AbortController, err: unknown) {
+    if (request.signal.aborted) return;
+    setDrawer((current) => current?.type === "pending" && current.request === request
+      ? { ...current, error: getErrorMessage(err) } : current);
+  }
+
+  function focusGraphDrawerNode(nodeId: string, signal?: AbortSignal) {
     if (workspaceView !== "graph") return;
     window.requestAnimationFrame(() => {
+      if (signal?.aborted) return;
       window.dispatchEvent(
         new CustomEvent("sag:graph-focus-node", { detail: { nodeId } }),
       );
@@ -1958,18 +1989,16 @@ function AppShell() {
     eventId: string,
     options?: { pushHistory?: boolean },
   ) {
-    const previousDrawer = drawer;
+    const title = projectGraph?.events.find(({ id }) => id === eventId)?.title
+      ?? t("事件详情", "Event details");
+    const request = beginDrawerLoad("event", title, options?.pushHistory);
     try {
-      const detail = await api.getEvent(eventId);
-      if (options?.pushHistory) {
-        rememberCurrentDrawerForBackNavigation(previousDrawer);
-      } else {
-        setDrawerHistory([]);
-      }
-      setDrawer({ type: "event", detail });
-      focusGraphDrawerNode(eventId);
+      const detail = await api.getEvent(eventId, request.signal);
+      if (request.signal.aborted) return;
+      finishDrawerLoad(request, { type: "event", detail });
+      focusGraphDrawerNode(eventId, request.signal);
     } catch (err) {
-      setError(getErrorMessage(err));
+      failDrawerLoad(request, err);
     }
   }
 
@@ -1977,9 +2006,14 @@ function AppShell() {
     entityId: string,
     options?: { pushHistory?: boolean; matchCurrentProject?: boolean },
   ) {
-    const previousDrawer = drawer;
+    const title = projectGraph?.entities.find(({ id }) => id === entityId)?.name
+      ?? t("实体详情", "Entity details");
+    const request = beginDrawerLoad("entity", title, options?.pushHistory);
     try {
-      const detail = await api.getEntity(entityId);
+      const detail = await api.getEntity(entityId, request.signal);
+      if (request.signal.aborted) return;
+      finishDrawerLoad(request, { type: "entity", detail });
+      focusGraphDrawerNode(entityId, request.signal);
       const sameNameEntitySource = options?.matchCurrentProject === false
         ? []
         : projectEntities.length > 0 ? projectEntities : entities;
@@ -1991,31 +2025,27 @@ function AppShell() {
         await Promise.all(
           sameNameEntityIds.map(async (sameNameEntityId) => {
             try {
-              return await api.getEntity(sameNameEntityId);
+              return await api.getEntity(sameNameEntityId, request.signal);
             } catch {
               return null;
             }
           }),
         )
       ).filter((item): item is EntityDetailRecord => Boolean(item));
-      if (options?.pushHistory) {
-        rememberCurrentDrawerForBackNavigation(previousDrawer);
-      } else {
-        setDrawerHistory([]);
-      }
-      setDrawer({
-        type: "entity",
-        detail,
-        sameNameDetails:
-          sameNameDetails.length > 0 ? sameNameDetails : undefined,
+      if (request.signal.aborted || sameNameDetails.length === 0) return;
+      startTransition(() => {
+        setDrawer((current) => request === drawerRequest.current
+          && current?.type === "entity" && current.detail.entity.id === entityId
+          ? { ...current, sameNameDetails } : current);
       });
-      focusGraphDrawerNode(entityId);
     } catch (err) {
-      setError(getErrorMessage(err));
+      failDrawerLoad(request, err);
     }
   }
 
   async function openCitationDetail(citation: AnswerCitation) {
+    drawerRequest.current?.abort();
+    drawerRequest.current = null;
     setDrawerHistory([]);
     setDrawer({ type: "citation", citation });
     if (citation.document) {
@@ -2050,6 +2080,8 @@ function AppShell() {
     chunkId: string,
     options?: { pushHistory?: boolean },
   ) {
+    drawerRequest.current?.abort();
+    drawerRequest.current = null;
     const previousDrawer = drawer;
     const graphChunk = projectGraph?.chunks.find((item) => item.id === chunkId);
     const localChunk = graphChunk ?? chunks.find((item) => item.id === chunkId);
@@ -2516,6 +2548,7 @@ function AppShell() {
             ) : workspaceView === "graph" ? (
               <ProjectGraphWorkspace
                 project={selectedProject}
+                onClearSelection={closeDetailDrawer}
                 graph={projectGraph}
                 focus={graphFocus}
                 isLoading={projectGraphStatus === "loading"}
@@ -2583,6 +2616,7 @@ function AppShell() {
       {drawer ? (
         <DetailDrawer
           drawer={drawer}
+          keepsGraphSelection={workspaceView === "graph"}
           canGoBack={drawerHistory.length > 0}
           onBack={goBackDetailDrawer}
           onClose={closeDetailDrawer}
@@ -6693,6 +6727,7 @@ function AiImportPromptTools() {
 
 function ProjectGraphWorkspace(props: {
   project: SourceRecord | null;
+  onClearSelection: () => void;
   graph: ProjectGraphRecord | null;
   focus: GraphFocus | null;
   isLoading: boolean;
@@ -6776,6 +6811,7 @@ function ProjectGraphWorkspace(props: {
       <div className="min-h-0 flex-1 rounded-2xl border border-border bg-background/90 p-1 shadow-sm">
         <ProjectGraphFlow
           graph={graph}
+          onClearSelection={props.onClearSelection}
           focus={props.focus}
           defaultLayoutStyle={props.defaultLayoutStyle}
           language={language}
@@ -9482,6 +9518,7 @@ function CopyableCodeBlock({ label, value }: { label: string; value: string }) {
 
 function DetailDrawer(props: {
   drawer: ActiveDetailDrawer;
+  keepsGraphSelection: boolean;
   canGoBack: boolean;
   onBack: () => void;
   onClose: () => void;
@@ -9491,6 +9528,8 @@ function DetailDrawer(props: {
 }) {
   const { t } = useI18n();
   const drawer = props.drawer;
+  const detailKind = drawer.type === "pending" ? drawer.kind : drawer.type;
+  const loading = drawer.type === "pending" && !drawer.error;
   const drawerRef = useRef<HTMLElement | null>(null);
   useEffect(() => {
     function onPointerDown(event: PointerEvent) {
@@ -9498,17 +9537,21 @@ function DetailDrawer(props: {
       if (target instanceof Node && drawerRef.current?.contains(target)) {
         return;
       }
+      // The 3D canvas resolves the next selection on pointer-up.
+      if (props.keepsGraphSelection && target instanceof Element
+        && target.matches('[data-graph-canvas="orbital-3d"]')) return;
       props.onClose();
     }
     document.addEventListener("pointerdown", onPointerDown, true);
     return () =>
       document.removeEventListener("pointerdown", onPointerDown, true);
-  }, [props]);
+  }, [props.onClose, props.keepsGraphSelection]);
   return (
-    <div className="pointer-events-none fixed inset-0 z-20" role="presentation">
+    <div className="pointer-events-none fixed inset-0 z-40" role="presentation">
       <aside
         ref={drawerRef}
         data-sag-detail-drawer="true"
+        data-sag-detail-state={drawer.type === "pending" ? (loading ? "loading" : "error") : "loaded"}
         className="pointer-events-auto absolute inset-y-0 right-0 flex w-full max-w-[440px] flex-col border-l border-border bg-background shadow-xl"
         onMouseDown={(event) => event.stopPropagation()}
         onClick={(event) => event.stopPropagation()}
@@ -9518,7 +9561,9 @@ function DetailDrawer(props: {
             <h2 className="whitespace-normal break-words text-sm font-semibold leading-5">
               <RichTextFragment
                 text={
-                  drawer.type === "event"
+                  drawer.type === "pending"
+                    ? drawer.title
+                    : drawer.type === "event"
                     ? drawer.detail.event.title
                     : drawer.type === "entity"
                       ? drawer.detail.entity.name
@@ -9533,11 +9578,11 @@ function DetailDrawer(props: {
               />
             </h2>
             <p className="mt-1 text-xs text-muted-foreground">
-              {drawer.type === "event"
+              {detailKind === "event"
                 ? t("事件详情", "Event details")
-                : drawer.type === "entity"
+                : detailKind === "entity"
                   ? t("实体详情", "Entity details")
-                  : drawer.type === "chunk"
+                  : detailKind === "chunk"
                     ? t("切片详情", "Chunk details")
                     : t("引用原文", "Source citation")}
             </p>
@@ -9554,13 +9599,23 @@ function DetailDrawer(props: {
           </div>
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto p-4 scrollbar-thin">
-          {drawer.type === "event" ? (
+          {drawer.type === "pending" ? (
+            drawer.error ? (
+              <p role="alert" className="text-sm text-destructive">{drawer.error}</p>
+            ) : (
+              <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
+                <Loader2 aria-hidden="true" className="h-4 w-4 motion-safe:animate-spin" />
+                {t("正在读取详情…", "Loading details…")}
+              </p>
+            )
+          ) : drawer.type === "event" ? (
             <EventDetailPanel
               detail={drawer.detail}
               onOpenEntity={props.onOpenEntity}
             />
           ) : drawer.type === "entity" ? (
             <EntityDetailPanel
+              key={drawer.detail.entity.id}
               detail={drawer.detail}
               sameNameDetails={drawer.sameNameDetails}
               onOpenEvent={props.onOpenEvent}
@@ -9651,6 +9706,8 @@ function EntityDetailPanel({
   onOpenEvent: (eventId: string) => void;
 }) {
   const { t } = useI18n();
+  const eventPageSize = 16;
+  const [visibleEventCount, setVisibleEventCount] = useState(eventPageSize);
   const allSameNameDetails = [detail, ...(sameNameDetails ?? [])];
   return (
     <div className="space-y-4">
@@ -9695,7 +9752,7 @@ function EntityDetailPanel({
           {detail.events.length === 0 ? (
             <EmptyLine text={t("暂无关联事件。", "No related events.")} />
           ) : (
-            detail.events.map((event) => (
+            detail.events.slice(0, visibleEventCount).map((event) => (
               <button
                 key={event.id}
                 className="w-full rounded-md border border-border p-3 text-left hover:bg-accent"
@@ -9710,6 +9767,12 @@ function EntityDetailPanel({
             ))
           )}
         </div>
+        {visibleEventCount < detail.events.length && (
+          <Button type="button" variant="outline" size="sm" className="mt-2"
+            onClick={() => setVisibleEventCount((count) => count + eventPageSize)}>
+            {t("显示更多事件", "Show more events")}
+          </Button>
+        )}
       </PanelSection>
     </div>
   );

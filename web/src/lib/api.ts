@@ -299,8 +299,8 @@ export const api = {
     });
   },
 
-  async getEvent(eventId: string) {
-    return request<EventDetailRecord>(`/api/events/${eventId}`);
+  async getEvent(eventId: string, signal?: AbortSignal) {
+    return request<EventDetailRecord>(`/api/events/${eventId}`, { signal });
   },
 
   async updateEvent(eventId: string, input: { title?: string; summary?: string; content?: string }) {
@@ -316,8 +316,8 @@ export const api = {
     });
   },
 
-  async getEntity(entityId: string) {
-    return request<EntityDetailRecord>(`/api/entities/${entityId}`);
+  async getEntity(entityId: string, signal?: AbortSignal) {
+    return request<EntityDetailRecord>(`/api/entities/${entityId}`, { signal });
   },
 
   async updateEntity(entityId: string, input: { type?: string; name?: string; description?: string | null }) {

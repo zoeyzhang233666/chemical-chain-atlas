@@ -193,6 +193,7 @@ type GraphProps = {
   onOpenChunk: (chunkId: string) => void;
   onOpenEvent: (eventId: string) => void;
   onOpenEntity: (entityId: string) => void;
+  onClearSelection?: () => void;
 };
 
 export function ProjectGraphFlow(props: GraphProps) {
@@ -956,6 +957,7 @@ function ProjectGraphCanvas(props: GraphProps) {
     eventIdsByEntityId,
     expandedEventIds,
     focusedEventIds,
+    mode,
     queryLinkedNodeIds,
   ]);
 
@@ -964,7 +966,7 @@ function ProjectGraphCanvas(props: GraphProps) {
       setEventCategory("");
       requestGraphNodeFocus(props.selectedExternalId);
     }
-  }, [props.selectedExternalId, props.graph]);
+  }, [mode, props.selectedExternalId, props.graph]);
 
   useEffect(() => {
     if (!props.universe2D || mode !== "2d") return;
@@ -1149,6 +1151,10 @@ function ProjectGraphCanvas(props: GraphProps) {
 
   function requestGraphNodeFocus(nodeId: string) {
     if (!nodeId) return;
+    if (mode === "3d") {
+      setSelectedNodeId(nodeId);
+      return;
+    }
     shouldFitViewRef.current = false;
     pendingCenterNodeIdRef.current = nodeId;
     setSelectedNodeId(nodeId);
@@ -1757,7 +1763,10 @@ function ProjectGraphCanvas(props: GraphProps) {
         <SceneBoundary onUnavailable={unavailable}>
             <ProjectGraph3D data={sceneData} selectedId={selectedNodeId} camera={camera}
               loadingLabel={graphText(props.language, "正在加载 3D 图谱", "Loading 3D graph")}
-              onUnavailable={unavailable} onClear={() => setSelectedNodeId(null)}
+              onUnavailable={unavailable} onClear={() => {
+                setSelectedNodeId(null);
+                props.onClearSelection?.();
+              }}
               onSelect={(id) => { const node = sceneData.nodes.find((item) => item.id === id); if (node) selectGraphNode(id, node); }} />
           {sceneData.cropped && <span className="pointer-events-none absolute bottom-3 left-3 rounded bg-background/85 px-2 py-1 text-xs text-muted-foreground">
             {graphText(props.language, "3D 已限制显示范围，搜索可聚焦更多节点。", "3D display is capped. Search to focus other nodes.")}
