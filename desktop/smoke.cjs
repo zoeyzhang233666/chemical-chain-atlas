@@ -228,8 +228,15 @@ async function smoke(contents, origin, profile, mode) {
   });
   if (supportsWebGL) {
     assert.ok(await graphModeButton('3D'), 'Could not select 3D');
-    await until(() => evaluate(() => Boolean(document.querySelector('[data-graph-3d="ready"] canvas'))),
-      '3D graph did not create a WebGL canvas');
+    await until(() => evaluate(() => Boolean(document.querySelector('[data-graph-canvas-state="ready"]'))),
+      '3D graph did not draw its first frame');
+    await evaluate(() => {
+      const canvas = document.querySelector('[data-graph-canvas-state="ready"]');
+      window.__sagOrbitCanvas = canvas;
+      for (const key of ['ArrowRight', 'Enter']) canvas.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }));
+    });
+    await until(() => evaluate(() => Boolean(document.querySelector('[data-sag-detail-drawer]'))),
+      'The first selection after opening 3D did not open an event');
     await until(() => evaluate(() => Boolean(document.querySelector(
       '[data-orbital-mode="plates"] .sag-orbital-label [data-event-category]'
     ))), '3D planet did not render imported event categories');
@@ -237,13 +244,6 @@ async function smoke(contents, origin, profile, mode) {
       const count = document.querySelector('.atlas-orbital-legend span:last-child')?.textContent.match(/\d+/)?.[0];
       return Number(count) > 0;
     }), '3D planet should show related nodes on the outer orbit');
-    await evaluate(() => {
-      const canvas = document.querySelector('[data-orbital-mode="plates"] canvas');
-      if (!canvas) throw new Error('No orbital canvas to select');
-      window.__sagOrbitCanvas = canvas;
-      for (const key of ['ArrowRight', 'Enter']) canvas.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }));
-    });
-    await until(() => evaluate(() => Boolean(document.querySelector('[data-sag-detail-drawer]'))), '3D selection did not open an event');
     await delay(350);
     assert.ok(await evaluate(() => window.__sagOrbitCanvas === document.querySelector('[data-orbital-mode="plates"] canvas')),
       'Selecting an event replaced its WebGL canvas');

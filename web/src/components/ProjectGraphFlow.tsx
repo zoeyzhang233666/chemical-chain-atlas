@@ -1,4 +1,4 @@
-import { Component, lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Component, useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import {
   Background,
   BackgroundVariant,
@@ -38,7 +38,42 @@ import { buildSceneData, layoutUniverse, nodesForEventCategory, type SceneNode }
 import { ParticleGalaxy } from "./universe/ParticleGalaxy";
 import "./universe/universe.css";
 
-const ProjectGraph3D = lazy(() => import("./ProjectGraph3D"));
+type Graph3DRenderer = typeof import("./ProjectGraph3D")["default"];
+let loadedGraph3D: Graph3DRenderer | null = null;
+
+function loadProjectGraph3D() {
+  return import("./ProjectGraph3D").then((module) => {
+    loadedGraph3D = module.default;
+    return module.default;
+  });
+}
+
+function ProjectGraph3D({ loadingLabel, ...props }: ComponentProps<Graph3DRenderer> & { loadingLabel: string }) {
+  const [Renderer, setRenderer] = useState<Graph3DRenderer | null>(() => loadedGraph3D);
+  const onUnavailable = useRef(props.onUnavailable);
+  onUnavailable.current = props.onUnavailable;
+
+  useEffect(() => {
+    if (Renderer) return;
+    let active = true;
+    void loadProjectGraph3D().then((renderer) => {
+      if (active) setRenderer(() => renderer);
+    }, () => {
+      if (active) onUnavailable.current();
+    });
+    return () => { active = false; };
+  }, [Renderer]);
+
+  return Renderer ? <Renderer {...props} /> : (
+    <div role="status" className="grid h-full place-items-center text-sm text-muted-foreground">
+      {loadingLabel}
+    </div>
+  );
+}
+
+function preloadProjectGraph3D() {
+  void loadProjectGraph3D().catch(() => { /* The graph boundary handles failed imports. */ });
+}
 
 class SceneBoundary extends Component<{ onUnavailable: () => void; children: ReactNode }, { failed: boolean }> {
   state = { failed: false };
@@ -206,6 +241,7 @@ function ProjectGraphCanvas(props: GraphProps) {
   const [sceneUnavailable, setSceneUnavailable] = useState(false);
   const camera = useRef<{ x: number; y: number; z: number } | null>(null);
   const [graphQuery, setGraphQuery] = useState("");
+  const [composingGraphQuery, setComposingGraphQuery] = useState(false);
   const [suggestionsOpen, setSuggestionsOpen] = useState(false);
   const [remoteSuggestionState, setRemoteSuggestionState] = useState<{
     query: string;
@@ -594,7 +630,7 @@ function ProjectGraphCanvas(props: GraphProps) {
   }, [entityTypeOptions, entityTypeQuery]);
 
   const graphModel = useMemo(
-    () =>
+    () => mode === "2d" ?
       buildVisibleGraph({
         initialEntityIds,
         expandedEntityIds,
@@ -618,8 +654,9 @@ function ProjectGraphCanvas(props: GraphProps) {
         selectedEntityTypes,
         layoutStyle,
         layoutRevision,
-      }),
+      }) : null,
     [
+      mode,
       activeQueryLabel,
       chunkById,
       chunkIdByEventId,
@@ -671,6 +708,7 @@ function ProjectGraphCanvas(props: GraphProps) {
   }
 
   useEffect(() => {
+    if (!graphModel) return;
     setNodes(graphModel.nodes);
     setEdges(graphModel.edges);
     if (shouldFitViewRef.current) {
@@ -693,8 +731,7 @@ function ProjectGraphCanvas(props: GraphProps) {
     }
   }, [
     fitView,
-    graphModel.edges,
-    graphModel.nodes,
+    graphModel,
     setEdges,
     setNodes,
     getNode,
@@ -710,7 +747,7 @@ function ProjectGraphCanvas(props: GraphProps) {
 
   useEffect(() => {
     const query = graphQuery.trim();
-    if (!query || !suggestionsOpen || !props.onRequestSuggestions) {
+    if (!query || composingGraphQuery || !suggestionsOpen || !props.onRequestSuggestions) {
       setRemoteSuggestionState({ query: "", loading: false, suggestions: [] });
       return;
     }
@@ -739,7 +776,7 @@ function ProjectGraphCanvas(props: GraphProps) {
           if (controller.signal.aborted) return;
           setRemoteSuggestionState({ query, loading: false, suggestions: [] });
         });
-    }, 250);
+    }, 75);
 
     return () => {
       window.clearTimeout(timer);
@@ -747,6 +784,7 @@ function ProjectGraphCanvas(props: GraphProps) {
     };
   }, [
     eventDisplayLimit,
+    composingGraphQuery,
     graphQuery,
     props.onRequestSuggestions,
     suggestionsOpen,
@@ -1444,7 +1482,8 @@ function ProjectGraphCanvas(props: GraphProps) {
           <Button type="button" size="sm" variant={mode === "2d" ? "default" : "outline"}
             aria-pressed={mode === "2d"} onClick={() => setMode("2d")}>2D</Button>
           <Button type="button" size="sm" variant={mode === "3d" ? "default" : "outline"}
-            aria-pressed={mode === "3d"} onClick={() => { setSceneUnavailable(false); setMode("3d"); }}>3D</Button>
+            aria-pressed={mode === "3d"} onPointerEnter={preloadProjectGraph3D} onFocus={preloadProjectGraph3D}
+            onClick={() => { setSceneUnavailable(false); setMode("3d"); }}>3D</Button>
         </div>
         <Button type="button" variant="outline" size="sm" onClick={resetGraph}>
           {graphText(props.language, "重置", "Reset")}
@@ -1568,7 +1607,9 @@ function ProjectGraphCanvas(props: GraphProps) {
             setGraphQuery(nextQuery);
             setSuggestionsOpen(true);
           }}
+          onCompositionStart={() => setComposingGraphQuery(true)}
           onCompositionEnd={(event) => {
+            setComposingGraphQuery(false);
             setGraphQuery(event.currentTarget.value);
             setSuggestionsOpen(true);
           }}
@@ -1594,7 +1635,7 @@ function ProjectGraphCanvas(props: GraphProps) {
           )}
           className="h-9 w-full rounded-lg border border-input bg-background/95 pl-9 pr-3 text-sm shadow-lg outline-none backdrop-blur focus-visible:ring-2 focus-visible:ring-ring"
         />
-        {suggestionsOpen && graphQuery.trim() ? (
+        {suggestionsOpen && !composingGraphQuery && graphQuery.trim() ? (
           <div className="mt-1 max-h-72 overflow-y-auto rounded-lg border border-border bg-background p-1 shadow-xl">
             {suggestions.length > 0 ? (
               suggestions.map((suggestion) => (
@@ -1658,7 +1699,7 @@ function ProjectGraphCanvas(props: GraphProps) {
         onSelectAll={() => { setEntityFilterUsed(true); selectAllEntityTypes(); }}
         onClear={() => { setEntityFilterUsed(true); clearEntityTypeFilter(); }}
       />
-      <div className={cn("absolute inset-0", mode === "3d" && "invisible pointer-events-none")} aria-hidden={mode === "3d"}>
+      {mode === "2d" && <div className="absolute inset-0">
       <ReactFlow<GraphNode, GraphEdge>
         className="sag-graph-flow"
         nodes={flatScene?.nodes ?? (categoryNodes ? nodes.filter((node) => categoryNodes.has(node.id)) : nodes)}
@@ -1711,16 +1752,13 @@ function ProjectGraphCanvas(props: GraphProps) {
           maskColor="rgba(238,242,247,0.72)"
         />}
       </ReactFlow>
-      </div>
+      </div>}
       {mode === "3d" && (
         <SceneBoundary onUnavailable={unavailable}>
-          <Suspense fallback={<div role="status" className="grid h-full place-items-center text-sm text-muted-foreground">
-            {graphText(props.language, "正在加载 3D 图谱", "Loading 3D graph")}
-          </div>}>
             <ProjectGraph3D data={sceneData} selectedId={selectedNodeId} camera={camera}
+              loadingLabel={graphText(props.language, "正在加载 3D 图谱", "Loading 3D graph")}
               onUnavailable={unavailable} onClear={() => setSelectedNodeId(null)}
               onSelect={(id) => { const node = sceneData.nodes.find((item) => item.id === id); if (node) selectGraphNode(id, node); }} />
-          </Suspense>
           {sceneData.cropped && <span className="pointer-events-none absolute bottom-3 left-3 rounded bg-background/85 px-2 py-1 text-xs text-muted-foreground">
             {graphText(props.language, "3D 已限制显示范围，搜索可聚焦更多节点。", "3D display is capped. Search to focus other nodes.")}
           </span>}

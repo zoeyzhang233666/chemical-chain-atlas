@@ -60,7 +60,7 @@ interface OrbitalSceneNode {
   baseColor: THREE.Color;
   ring: THREE.Sprite;
   ringMaterial: THREE.SpriteMaterial;
-  label: HTMLDivElement;
+  label: CSS2DObject;
   size: number;
 }
 
@@ -68,7 +68,8 @@ interface OrbitalSceneEdge {
   eventId: string;
   entityId: string;
   curve: THREE.CubicBezierCurve3;
-  material: THREE.LineBasicMaterial;
+  positions: Float32Array;
+  colors: Float32Array;
   pulse: THREE.Sprite;
   offset: number;
 }
@@ -172,24 +173,27 @@ function buildOrbitalLayout(slice: EventEntityGraphSlice): OrbitalLayout {
   );
   const minimumDistance = Math.max(0.26, Math.min(0.42, 2.45 / Math.sqrt(Math.max(1, anchors.length))));
 
-  const relaxationIterations = anchors.length > 320 ? 0 : anchors.length > 180 ? 18 : 90;
+  // Bound the pairwise work for dense pages and skip allocation for distant neighbours.
+  const relaxationIterations = Math.min(24, Math.floor(160_000 / Math.max(1, anchors.length ** 2)));
+  const minimumDot = 1 - minimumDistance ** 2 / 2;
+  const delta = new THREE.Vector3();
+  const anchorTangent = new THREE.Vector3();
   for (let iteration = 0; iteration < relaxationIterations; iteration += 1) {
     entityDirections = entityDirections.map((direction, index, values) => {
       const force = new THREE.Vector3();
-      values.forEach((other, otherIndex) => {
-        if (index === otherIndex) return;
-        const delta = direction.clone().sub(other);
+      for (let otherIndex = 0; otherIndex < values.length; otherIndex += 1) {
+        const other = values[otherIndex];
+        if (otherIndex === index || direction.dot(other) <= minimumDot) continue;
+        delta.subVectors(direction, other);
         const distance = delta.length();
-        if (distance >= minimumDistance || distance < 0.00001) return;
-        const tangent = delta.addScaledVector(direction, -delta.dot(direction));
-        if (tangent.lengthSq() < 0.00001) return;
-        force.addScaledVector(tangent.normalize(), (minimumDistance - distance) * 0.13);
-      });
-      const anchorTangent = anchors[index]
-        .clone()
-        .addScaledVector(direction, -anchors[index].dot(direction));
+        if (distance < 0.00001) continue;
+        delta.addScaledVector(direction, -delta.dot(direction));
+        if (delta.lengthSq() < 0.00001) continue;
+        force.addScaledVector(delta.normalize(), (minimumDistance - distance) * 0.13);
+      }
+      anchorTangent.copy(anchors[index]).addScaledVector(direction, -anchors[index].dot(direction));
       force.addScaledVector(anchorTangent, 0.012);
-      return direction.clone().add(force).normalize();
+      return force.add(direction).normalize();
     });
   }
 
@@ -555,11 +559,7 @@ export default function ProjectGraph3D(props: Props) {
   callbacks.current = props;
   const [autoRotate, setAutoRotate] = React.useState(false);
   const [eventSurfaceMode, setEventSurfaceMode] = React.useState<EventSurfaceMode>("plates");
-  const topology = JSON.stringify([props.data.nodes, props.data.links]);
-  const slice = React.useMemo(() => {
-    const [nodes, links]: [SceneNode[], SceneLink[]] = JSON.parse(topology);
-    return toOrbitalSlice({ nodes, links });
-  }, [topology]);
+  const slice = React.useMemo(() => toOrbitalSlice(props.data), [props.data]);
   const layout = React.useMemo(() => buildOrbitalLayout(slice), [slice]);
   const empty = !slice.events.length && !slice.entities.length;
 
@@ -574,7 +574,7 @@ export default function ProjectGraph3D(props: Props) {
 
   React.useEffect(() => {
     const mount = mountRef.current;
-    if (!mount || empty) return;
+    if (!mount) return;
     if (typeof window.WebGL2RenderingContext !== "function") {
       callbacks.current.onUnavailable();
       return;
@@ -592,7 +592,6 @@ export default function ProjectGraph3D(props: Props) {
       return;
     }
 
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.12;
@@ -607,7 +606,7 @@ export default function ProjectGraph3D(props: Props) {
     labelRenderer.domElement.setAttribute("aria-hidden", "true");
     mount.replaceChildren(renderer.domElement, labelRenderer.domElement);
 
-    const camera = new THREE.PerspectiveCamera(42, 1, 1, 2200);
+    const camera = new THREE.PerspectiveCamera(42, 1, 20, 4400);
     const savedView = callbacks.current.camera.current;
     if (savedView) camera.position.set(savedView.x, savedView.y, savedView.z);
     else camera.position.copy(BASE_HOME_POSITION);
@@ -643,7 +642,7 @@ export default function ProjectGraph3D(props: Props) {
       renderer.dispose();
       renderer.forceContextLoss();
     };
-  }, [empty]);
+  }, []);
 
   React.useEffect(() => {
     const mount = mountRef.current;
@@ -739,8 +738,7 @@ export default function ProjectGraph3D(props: Props) {
       ring.renderOrder = 4;
       object.add(ring);
 
-      const label = makeLabel(labelText, kind, category);
-      const labelObject = new CSS2DObject(label);
+      const labelObject = new CSS2DObject(makeLabel(labelText, kind, category));
       labelObject.position.set(0, size * 0.52, 0);
       object.add(labelObject);
 
@@ -755,7 +753,7 @@ export default function ProjectGraph3D(props: Props) {
         baseColor: new THREE.Color(color),
         ring,
         ringMaterial,
-        label,
+        label: labelObject,
         size,
       });
       scene.add(object);
@@ -809,8 +807,7 @@ export default function ProjectGraph3D(props: Props) {
       ring.renderOrder = 5;
       object.add(ring);
 
-      const label = makeLabel(labelText, "event", category);
-      const labelObject = new CSS2DObject(label);
+      const labelObject = new CSS2DObject(makeLabel(labelText, "event", category));
       labelObject.position.copy(normal.multiplyScalar(13));
       object.add(labelObject);
 
@@ -825,7 +822,7 @@ export default function ProjectGraph3D(props: Props) {
         baseColor,
         ring,
         ringMaterial,
-        label,
+        label: labelObject,
         size,
       });
       scene.add(object);
@@ -915,6 +912,7 @@ export default function ProjectGraph3D(props: Props) {
           (42 + Math.min(21, Math.log2(degree + 1) * 6.5)) * ENTITY_SIZE_RATIO,
       });
     });
+    labelRenderer.domElement.append(...[...nodes.values()].map(({ label }) => label.element));
 
     const sharedPulseMaterial = new THREE.SpriteMaterial({
       map: pulseTexture,
@@ -924,6 +922,9 @@ export default function ProjectGraph3D(props: Props) {
       blending: THREE.AdditiveBlending,
     });
     const edges: OrbitalSceneEdge[] = [];
+    const entityColors = new Map(slice.entities.map(({ id, type }) => [id, nodeColor("entity", type || id)]));
+    const edgeSegments = 18;
+    const edgeFloats = edgeSegments * 6;
     slice.relations.forEach((relation, index) => {
       const eventId = eventEntityNodeId("event", relation.eventId);
       const entityId = eventEntityNodeId("entity", relation.entityId);
@@ -931,27 +932,20 @@ export default function ProjectGraph3D(props: Props) {
       const end = layout.positions.get(entityId);
       if (!start || !end) return;
       const curve = edgeCurve(start, end, relation.id);
-      const points = curve.getPoints(slice.relations.length > 1_000 ? 10 : 26);
-      const entity = slice.entities.find((value) => value.id === relation.entityId);
+      const points = curve.getPoints(edgeSegments);
       const startColor = new THREE.Color(
         eventColors.get(relation.eventId) ?? nodeColor("event", relation.eventId),
       );
-      const endColor = new THREE.Color(nodeColor("entity", entity?.type || relation.entityId));
-      const colors = points.flatMap((_, pointIndex) => {
-        const color = startColor.clone().lerp(endColor, pointIndex / Math.max(1, points.length - 1));
-        return [color.r, color.g, color.b];
-      });
-      const geometry = new THREE.BufferGeometry().setFromPoints(points);
-      geometry.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
-      const material = new THREE.LineBasicMaterial({
-        vertexColors: true,
-        transparent: true,
-        opacity: BASE_EDGE_OPACITY,
-        depthWrite: false,
-      });
-      const line = new THREE.Line(geometry, material);
-      line.renderOrder = 1;
-      scene.add(line);
+      const endColor = new THREE.Color(entityColors.get(relation.entityId));
+      const positions = new Float32Array(edgeFloats);
+      const colors = new Float32Array(edgeFloats);
+      const color = new THREE.Color();
+      for (let i = 0; i < edgeSegments; i++) {
+        points[i].toArray(positions, i * 6);
+        points[i + 1].toArray(positions, i * 6 + 3);
+        color.copy(startColor).lerp(endColor, i / edgeSegments).toArray(colors, i * 6);
+        color.copy(startColor).lerp(endColor, (i + 1) / edgeSegments).toArray(colors, i * 6 + 3);
+      }
 
       const pulse = new THREE.Sprite(sharedPulseMaterial);
       pulse.scale.set(10, 10, 1);
@@ -962,17 +956,49 @@ export default function ProjectGraph3D(props: Props) {
         eventId,
         entityId,
         curve,
-        material,
+        positions,
+        colors,
         pulse,
         offset: (index * 0.61803398875) % 1,
       });
     });
+    const addEdgeLayer = (dynamic: boolean, opacity: number) => {
+      const positions = new THREE.BufferAttribute(new Float32Array(edges.length * edgeFloats), 3);
+      const colors = new THREE.BufferAttribute(new Float32Array(edges.length * edgeFloats), 3);
+      if (dynamic) {
+        positions.setUsage(THREE.DynamicDrawUsage);
+        colors.setUsage(THREE.DynamicDrawUsage);
+      } else {
+        edges.forEach((edge, index) => {
+          positions.array.set(edge.positions, index * edgeFloats);
+          colors.array.set(edge.colors, index * edgeFloats);
+        });
+      }
+      const geometry = new THREE.BufferGeometry();
+      geometry.setAttribute("position", positions);
+      geometry.setAttribute("color", colors);
+      const material = new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity, depthWrite: false });
+      const lines = new THREE.LineSegments(geometry, material);
+      lines.frustumCulled = false;
+      lines.renderOrder = 1;
+      scene.add(lines);
+      return { geometry, material, positions, colors };
+    };
+    const backgroundEdges = addEdgeLayer(false, BASE_EDGE_OPACITY);
+    const focusedEdges = addEdgeLayer(true, 0.68);
 
     let hoveredId: string | null = null;
     let selectedId = resolveOrbitalSelection(slice, callbacks.current.selectedId);
     let labelLimit = 10;
+    let previousSelection: string | null = null;
+    let pulseUntil = 0;
+    let requestRender = () => {};
     const updateFocus = () => {
       const focusId = selectedId ?? hoveredId;
+      if (selectedId !== previousSelection) {
+        previousSelection = selectedId;
+        pulseUntil = selectedId ? performance.now() + 360 : 0;
+      }
       const selectedNodes = new Set(
         selectedId ? [selectedId, ...(adjacency.get(selectedId) ?? [])] : [],
       );
@@ -996,6 +1022,7 @@ export default function ProjectGraph3D(props: Props) {
         } else {
           node.visualMaterial.opacity = selectedNeighborhood ? 1 : 0.13;
         }
+        node.ring.visible = active;
         node.ringMaterial.opacity = active ? 0.98 : 0;
         const scale = active ? 1.18 : 1;
         if (node.visualKind === "disc") {
@@ -1003,24 +1030,30 @@ export default function ProjectGraph3D(props: Props) {
         }
         const ringBaseScale = node.visualKind === "disc" ? node.size * 1.34 : node.size;
         node.ring.scale.set(ringBaseScale * scale, ringBaseScale * scale, 1);
-        node.label.dataset.visible = visibleLabels.has(node.id) ? "true" : "false";
-        node.label.dataset.active = active ? "true" : "false";
+        const visible = visibleLabels.has(node.id);
+        node.label.visible = visible;
+        node.label.element.dataset.visible = String(visible);
+        node.label.element.dataset.active = String(active);
       });
 
+      let highlighted = 0;
       edges.forEach((edge) => {
-        const connectedToFocus =
-          Boolean(focusId) && (edge.eventId === focusId || edge.entityId === focusId);
-        const connectedToSelection =
-          Boolean(selectedId) && (edge.eventId === selectedId || edge.entityId === selectedId);
-        if (selectedId) {
-          edge.material.opacity = connectedToSelection ? 0.78 : 0.012;
-        } else if (hoveredId) {
-          edge.material.opacity = connectedToFocus ? 0.68 : BASE_EDGE_OPACITY;
-        } else {
-          edge.material.opacity = BASE_EDGE_OPACITY;
+        const connected = edge.eventId === focusId || edge.entityId === focusId;
+        if (connected) {
+          focusedEdges.positions.array.set(edge.positions, highlighted * edgeFloats);
+          focusedEdges.colors.array.set(edge.colors, highlighted * edgeFloats);
+          highlighted++;
         }
-        edge.pulse.visible = connectedToFocus;
+        edge.pulse.visible = connected && pulseUntil > 0;
       });
+      backgroundEdges.material.opacity = selectedId ? 0.012 : BASE_EDGE_OPACITY;
+      focusedEdges.material.opacity = selectedId ? 0.78 : 0.63;
+      focusedEdges.geometry.setDrawRange(0, highlighted * edgeSegments * 2);
+      if (highlighted) {
+        focusedEdges.positions.needsUpdate = true;
+        focusedEdges.colors.needsUpdate = true;
+      }
+      requestRender();
     };
     updateFocus();
 
@@ -1040,6 +1073,7 @@ export default function ProjectGraph3D(props: Props) {
         fromTarget: controls.target.clone(),
         toTarget,
       };
+      requestRender();
     };
 
     const raycaster = new THREE.Raycaster();
@@ -1053,21 +1087,34 @@ export default function ProjectGraph3D(props: Props) {
       return hit?.object.userData.nodeId as string | undefined;
     };
 
+    let pointerDown: { x: number; y: number } | null = null;
+    let pendingHover: PointerEvent | null = null;
+    let hoverFrame = 0;
     const onPointerMove = (event: PointerEvent) => {
-      const next = raycastNode(event) ?? null;
-      if (next === hoveredId) return;
-      hoveredId = next;
-      renderer.domElement.style.cursor = next ? "pointer" : "grab";
-      updateFocus();
+      if (pointerDown) return;
+      pendingHover = event;
+      if (hoverFrame) return;
+      hoverFrame = window.requestAnimationFrame(() => {
+        hoverFrame = 0;
+        if (!pendingHover) return;
+        const next = raycastNode(pendingHover) ?? null;
+        pendingHover = null;
+        if (next === hoveredId) return;
+        hoveredId = next;
+        renderer.domElement.style.cursor = hoveredId ? "pointer" : "grab";
+        if (!selectedId) updateFocus();
+      });
     };
     const onPointerLeave = () => {
+      pendingHover = null;
+      if (!hoveredId) return;
       hoveredId = null;
       renderer.domElement.style.cursor = "grab";
       updateFocus();
     };
-    let pointerDown: { x: number; y: number } | null = null;
     const onPointerDown = (event: PointerEvent) => {
       cameraTween = null;
+      pendingHover = null;
       pointerDown = { x: event.clientX, y: event.clientY };
     };
     const selectNode = (id: string) => {
@@ -1123,10 +1170,91 @@ export default function ProjectGraph3D(props: Props) {
     renderer.domElement.addEventListener("keydown", onKeyDown);
     renderer.domElement.addEventListener("blur", onBlur);
 
+    let frame = 0;
+    let inViewport = true;
+    let pageVisible = document.visibilityState !== "hidden";
+    let renderFailed = false;
+
+    const stopRendering = () => {
+      if (!frame) return;
+      window.cancelAnimationFrame(frame);
+      frame = 0;
+    };
+
+    const failRendering = () => {
+      if (renderFailed) return;
+      renderFailed = true;
+      stopRendering();
+      renderer.domElement.dataset.graphCanvasState = "failed";
+      callbacks.current.onUnavailable();
+    };
+
+    const render = (time: number) => {
+      frame = 0;
+      if (renderFailed || !inViewport || !pageVisible) return;
+      try {
+        if (renderer.getContext().isContextLost()) {
+          failRendering();
+          return;
+        }
+        if (cameraTween) {
+          const progress = Math.min(1, (time - cameraTween.startedAt) / 320);
+          const eased = 1 - Math.pow(1 - progress, 3);
+          camera.position.lerpVectors(cameraTween.fromCamera, cameraTween.toCamera, eased);
+          controls.target.lerpVectors(cameraTween.fromTarget, cameraTween.toTarget, eased);
+          if (progress >= 1) cameraTween = null;
+        }
+        if (pulseUntil > 0) {
+          if (time >= pulseUntil) {
+            pulseUntil = 0;
+            edges.forEach((edge) => { edge.pulse.visible = false; });
+          } else {
+            edges.forEach((edge) => {
+              if (!edge.pulse.visible) return;
+              const progress = (time * 0.00023 + edge.offset) % 1;
+              edge.curve.getPoint(progress, edge.pulse.position);
+            });
+          }
+        }
+        controls.update();
+        renderer.render(scene, camera);
+        if (!renderer.info.render.calls) {
+          failRendering();
+          return;
+        }
+        labelRenderer.render(scene, camera);
+        renderer.domElement.dataset.graphCanvasState = "ready";
+        if (controls.autoRotate || cameraTween || pulseUntil > 0) requestRender();
+      } catch (error) {
+        console.warn("Knowledge graph rendering failed.", error);
+        failRendering();
+      }
+    };
+
+    requestRender = () => {
+      if (!frame && inViewport && pageVisible && !renderFailed) {
+        frame = window.requestAnimationFrame(render);
+      }
+    };
+    controls.addEventListener("change", requestRender);
+    const onVisibilityChange = () => {
+      pageVisible = document.visibilityState !== "hidden";
+      if (pageVisible) requestRender();
+      else stopRendering();
+    };
+    const intersectionObserver = new IntersectionObserver(([entry]) => {
+      inViewport = entry?.isIntersecting ?? true;
+      if (inViewport) requestRender();
+      else stopRendering();
+    });
+    intersectionObserver.observe(mount);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+
     const renderSize = new THREE.Vector2();
     const resize = () => {
-      const width = Math.max(1, mount.clientWidth);
-      const height = Math.max(1, mount.clientHeight);
+      const width = mount.clientWidth;
+      const height = mount.clientHeight;
+      if (width < 1 || height < 1) return;
       const aspect = width / height;
       labelLimit = width < 700 ? 6 : 10;
       updateFocus();
@@ -1136,67 +1264,24 @@ export default function ProjectGraph3D(props: Props) {
       if (camera.position.distanceTo(previousHome) < 2) camera.position.copy(homePosition);
       camera.aspect = aspect;
       camera.updateProjectionMatrix();
+      // Scale the backing buffer independently of the CSS size on HiDPI and in fullscreen.
+      const pixelRatio = Math.min(window.devicePixelRatio || 1, 1.5, Math.sqrt(2_000_000 / (width * height)));
       renderer.getSize(renderSize);
-      if (renderSize.x !== width || renderSize.y !== height) renderer.setSize(width, height, false);
+      if (renderSize.x !== width || renderSize.y !== height || renderer.getPixelRatio() !== pixelRatio) {
+        renderer.setDrawingBufferSize(width, height, pixelRatio);
+      }
       labelRenderer.setSize(width, height);
-      renderer.render(scene, camera);
-      labelRenderer.render(scene, camera);
+      requestRender();
     };
     const resizeObserver = new ResizeObserver(resize);
     resizeObserver.observe(mount);
     resize();
 
-    let frame = 0;
-    let inViewport = true;
-    let pageVisible = document.visibilityState !== "hidden";
-    const render = (time: number) => {
-      frame = 0;
-      if (!inViewport || !pageVisible) return;
-      if (cameraTween) {
-        const progress = Math.min(1, (time - cameraTween.startedAt) / 720);
-        const eased = 1 - Math.pow(1 - progress, 3);
-        camera.position.lerpVectors(cameraTween.fromCamera, cameraTween.toCamera, eased);
-        controls.target.lerpVectors(cameraTween.fromTarget, cameraTween.toTarget, eased);
-        if (progress >= 1) cameraTween = null;
-      }
-      edges.forEach((edge) => {
-        if (!edge.pulse.visible) return;
-        const progress = (time * 0.00023 + edge.offset) % 1;
-        edge.pulse.position.copy(edge.curve.getPoint(progress));
-      });
-      controls.update();
-      renderer.render(scene, camera);
-      labelRenderer.render(scene, camera);
-      frame = window.requestAnimationFrame(render);
-    };
-    const startRendering = () => {
-      if (!frame && inViewport && pageVisible) {
-        frame = window.requestAnimationFrame(render);
-      }
-    };
-    const stopRendering = () => {
-      if (!frame) return;
-      window.cancelAnimationFrame(frame);
-      frame = 0;
-    };
-    const onVisibilityChange = () => {
-      pageVisible = document.visibilityState !== "hidden";
-      if (pageVisible) startRendering();
-      else stopRendering();
-    };
-    const intersectionObserver = new IntersectionObserver(([entry]) => {
-      inViewport = entry?.isIntersecting ?? true;
-      if (inViewport) startRendering();
-      else stopRendering();
-    });
-    intersectionObserver.observe(mount);
-    document.addEventListener("visibilitychange", onVisibilityChange);
-    startRendering();
-
     sceneApiRef.current = {
       resetCamera: () => animateCamera(homePosition.clone(), new THREE.Vector3()),
       setAutoRotate: (enabled) => {
         controls.autoRotate = enabled;
+        requestRender();
       },
       setSelected: (nodeId) => {
         const changed = selectedId !== nodeId;
@@ -1214,6 +1299,8 @@ export default function ProjectGraph3D(props: Props) {
     return () => {
       sceneApiRef.current = null;
       stopRendering();
+      window.cancelAnimationFrame(hoverFrame);
+      controls.removeEventListener("change", requestRender);
       intersectionObserver.disconnect();
       document.removeEventListener("visibilitychange", onVisibilityChange);
       resizeObserver.disconnect();
@@ -1237,7 +1324,7 @@ export default function ProjectGraph3D(props: Props) {
   const rotationLabel = autoRotate ? t("暂停旋转", "Pause rotation") : t("自动旋转", "Auto rotate");
   return (
     <div className="atlas-orbital absolute inset-0 overflow-hidden" data-graph-3d="ready" data-orbital-mode={eventSurfaceMode}>
-      <div ref={mountRef} className="absolute inset-0" />
+      <div ref={mountRef} className="absolute inset-0" hidden={empty} />
       <div className="atlas-orbital-legend">
         <span className="atlas-orbital-event-dot" />
         <span>{t("事件", "Events")} {slice.events.length}</span>

@@ -663,19 +663,6 @@ export async function searchProjectGraphSuggestions(input: {
         from entities ent
         cross join q
         where ent.source_id = $1
-          and exists (
-            select 1
-            from event_entities active_ee
-            join events active_e on active_e.id = active_ee.event_id
-            join documents active_d on active_d.id = active_e.document_id
-            join sources active_s on active_s.id = active_e.source_id
-            where active_ee.entity_id = ent.id
-              and active_e.source_id = $1
-              and active_s.tenant_id = $2
-              and active_s.archived_at is null
-              and active_d.archived_at is null
-              and active_e.deleted_at is null
-          )
           and (
             strpos(lower(ent.name), q.raw_query) > 0
             or strpos(ent.normalized_name, q.raw_query) > 0
@@ -1500,46 +1487,54 @@ export async function getProjectGraph(input: {
   const selectedEventIdsResult = hasFocus
     ? await pool.query(
         `
-          with active_events as (
-            select
-              e.id,
-              e.chunk_id,
-              e.rank,
-              e.title,
-              coalesce(c.heading, '') as chunk_heading,
-              coalesce(c.content, '') as chunk_content
+          with active_events as not materialized (
+            select e.id, e.chunk_id, e.rank, e.title
             from events e
             join documents d on d.id = e.document_id
             join sources s on s.id = e.source_id
-            left join source_chunks c on c.id = e.chunk_id
             where e.source_id = $1
               and s.tenant_id = $2
               and s.archived_at is null
               and d.archived_at is null
               and e.deleted_at is null
           ),
-          ranked as (
+          linked_event_ids as (
+            select distinct ee.event_id
+            from event_entities ee
+            where ee.entity_id = any($5::uuid[])
+          ),
+          primary_matches as materialized (
             select ae.id, ae.rank,
               case
                 when ae.id = any($3::uuid[]) then 0
                 when ae.chunk_id = any($4::uuid[]) then 1
                 when $7::text <> '' and strpos(lower(ae.title), $7::text) > 0 then 2
-                when cardinality($5::uuid[]) > 0 and exists (
-                  select 1 from event_entities ee
-                  where ee.event_id = ae.id and ee.entity_id = any($5::uuid[])
-                ) then 3
-                when $7::text <> '' and strpos(lower(ae.chunk_heading), $7::text) > 0 then 4
-                when $7::text <> '' and strpos(lower(ae.chunk_content), $7::text) > 0 then 5
-                else 6
+                else 3
               end as match_rank
             from active_events ae
+            left join linked_event_ids linked on linked.event_id = ae.id
+            where ae.id = any($3::uuid[])
+               or ae.chunk_id = any($4::uuid[])
+               or ($7::text <> '' and strpos(lower(ae.title), $7::text) > 0)
+               or linked.event_id is not null
+          ),
+          fallback_candidates as materialized (
+            select ae.id, ae.rank,
+              case
+                when strpos(lower(coalesce(c.heading, '')), $7) > 0 then 4
+                when strpos(lower(coalesce(c.content, '')), $7) > 0 then 5
+              end as match_rank
+            from active_events ae
+            join source_chunks c on c.id = ae.chunk_id
+            where $7::text <> '' and not exists (select 1 from primary_matches)
+          ),
+          matches as (
+            select id, rank, match_rank from primary_matches
+            union all
+            select id, rank, match_rank from fallback_candidates
+            where match_rank = (select min(match_rank) from fallback_candidates)
           )
-          select id from ranked
-          where match_rank < 4
-             or (
-               match_rank in (4, 5)
-               and match_rank = (select min(match_rank) from ranked)
-             )
+          select id from matches
           order by match_rank, rank, id
           limit $6::int
         `,
