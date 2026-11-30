@@ -613,7 +613,7 @@ export default function ProjectGraph3D(props: Props) {
 
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
-    controls.dampingFactor = 0.058;
+    controls.dampingFactor = 0.12;
     controls.rotateSpeed = 0.5;
     controls.zoomSpeed = 0.72;
     controls.enablePan = false;

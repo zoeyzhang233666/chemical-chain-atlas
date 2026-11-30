@@ -272,6 +272,7 @@ function AppShell() {
     null,
   );
   const [workspaceView, setWorkspaceView] = useState<WorkspaceView>("chat");
+  const knowledgeAssetsVisible = workspaceView === "documents";
   const [resultView, setResultView] = useState<ResultView>("overview");
   const [contextPanelMode, setContextPanelMode] =
     useState<ContextPanelMode>("process");
@@ -477,6 +478,21 @@ function AppShell() {
   }, [showArchivedProjects]);
 
   useEffect(() => {
+    setProjectStats(null);
+  }, [selectedProjectId]);
+
+  useEffect(() => {
+    if (!knowledgeAssetsVisible || !selectedProjectId) return;
+    let active = true;
+    void api.getProjectStats(selectedProjectId).then(({ stats }) => {
+      if (active) setProjectStats(stats);
+    }, (err) => {
+      if (active) setError(getErrorMessage(err));
+    });
+    return () => { active = false; };
+  }, [knowledgeAssetsVisible, selectedProjectId, documents]);
+
+  useEffect(() => {
     if (!selectedProjectId) {
       projectWorkspaceLoadSeqRef.current += 1;
       projectGraphLoadSeqRef.current += 1;
@@ -602,11 +618,10 @@ function AppShell() {
       setProjectEntities([]);
       setProjectAssetDataStatus({ ...EMPTY_PROJECT_ASSET_DATA_STATUS });
       setProjectGraphStatus("idle");
-      const [documentsResult, sessionsResult, statsResult] =
+      const [documentsResult, sessionsResult] =
         await Promise.allSettled([
           api.listDocuments(projectId, showArchivedDocuments),
           api.listMcpSessions(projectId),
-          api.getProjectStats(projectId),
         ]);
       if (projectWorkspaceLoadSeqRef.current !== loadSeq) return;
 
@@ -632,13 +647,6 @@ function AppShell() {
         }));
       } else {
         loadErrors.push(getErrorMessage(sessionsResult.reason));
-      }
-
-      if (statsResult.status === "fulfilled") {
-        setProjectStats(statsResult.value.stats);
-      } else {
-        setProjectStats(null);
-        loadErrors.push(getErrorMessage(statsResult.reason));
       }
 
       if (
@@ -704,11 +712,7 @@ function AppShell() {
     if (!projectId) return;
     const input = buildProjectGraphRequestInput(graphFocus);
     const loadKey = buildProjectGraphLoadKey(projectId, input);
-    if (
-      !force &&
-      projectGraphLoadKeyRef.current === loadKey &&
-      (projectGraphStatus === "loading" || projectGraphStatus === "loaded")
-    ) {
+    if (!force && projectGraphLoadKeyRef.current === loadKey) {
       return;
     }
     const loadSeq = projectGraphLoadSeqRef.current + 1;
@@ -875,8 +879,7 @@ function AppShell() {
     const projectId = selectedProjectId;
     try {
       if (projectId) {
-        const statsResult = await api.getProjectStats(projectId);
-        setProjectStats(statsResult.stats);
+        if (knowledgeAssetsVisible) setProjectStats((await api.getProjectStats(projectId)).stats);
 
         const loadedKinds = PROJECT_ASSET_DATA_KINDS.filter(
           (assetKind) => projectAssetDataStatus[assetKind] === "loaded",
@@ -2364,6 +2367,9 @@ function AppShell() {
               <MainWorkspaceTabs
                 view={workspaceView}
                 onChange={(view) => setWorkspaceView(view)}
+                onGraphIntent={() => {
+                  if (projectGraphStatus === "idle" && !graphFocus) void ensureProjectGraphLoaded();
+                }}
               />
               <div className="flex flex-1 items-center justify-end gap-3">
                 <div className="chem-system-status hidden xl:inline-flex">
@@ -3194,6 +3200,7 @@ function ProjectMenuItem({
 function MainWorkspaceTabs(props: {
   view: WorkspaceView;
   onChange: (view: Exclude<WorkspaceView, "settings">) => void;
+  onGraphIntent: () => void;
 }) {
   const { t } = useI18n();
   const tabs: Array<{
@@ -3221,6 +3228,8 @@ function MainWorkspaceTabs(props: {
               props.view === tab.value && "chem-tab-active text-foreground",
             )}
             aria-current={props.view === tab.value ? "page" : undefined}
+            onPointerEnter={tab.value === "graph" ? props.onGraphIntent : undefined}
+            onFocus={tab.value === "graph" ? props.onGraphIntent : undefined}
             onClick={() => props.onChange(tab.value)}
           >
             <Icon className="hidden h-3.5 w-3.5 sm:block" />
