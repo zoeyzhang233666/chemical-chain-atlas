@@ -1,4 +1,4 @@
-import { Component, lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Component, useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import {
   Background,
   BackgroundVariant,
@@ -9,6 +9,7 @@ import {
   Position,
   ReactFlow,
   ReactFlowProvider,
+  ViewportPortal,
   getViewportForBounds,
   type Edge,
   type EdgeProps,
@@ -33,11 +34,46 @@ import { Button } from "./ui/button";
 import { cn } from "../lib/utils";
 import type { SupportedLanguage } from "../i18n";
 import { RichTextFragment } from "./RichText";
-import { buildSceneData, layoutUniverse, type SceneNode } from "../lib/graph-scene-data";
+import { buildSceneData, layoutUniverse, nodesForEventCategory, type SceneNode } from "../lib/graph-scene-data";
 import { ParticleGalaxy } from "./universe/ParticleGalaxy";
 import "./universe/universe.css";
 
-const ProjectGraph3D = lazy(() => import("./ProjectGraph3D"));
+type Graph3DRenderer = typeof import("./ProjectGraph3D")["default"];
+let loadedGraph3D: Graph3DRenderer | null = null;
+
+function loadProjectGraph3D() {
+  return import("./ProjectGraph3D").then((module) => {
+    loadedGraph3D = module.default;
+    return module.default;
+  });
+}
+
+function ProjectGraph3D({ loadingLabel, ...props }: ComponentProps<Graph3DRenderer> & { loadingLabel: string }) {
+  const [Renderer, setRenderer] = useState<Graph3DRenderer | null>(() => loadedGraph3D);
+  const onUnavailable = useRef(props.onUnavailable);
+  onUnavailable.current = props.onUnavailable;
+
+  useEffect(() => {
+    if (Renderer) return;
+    let active = true;
+    void loadProjectGraph3D().then((renderer) => {
+      if (active) setRenderer(() => renderer);
+    }, () => {
+      if (active) onUnavailable.current();
+    });
+    return () => { active = false; };
+  }, [Renderer]);
+
+  return Renderer ? <Renderer {...props} /> : (
+    <div role="status" className="grid h-full place-items-center text-sm text-muted-foreground">
+      {loadingLabel}
+    </div>
+  );
+}
+
+function preloadProjectGraph3D() {
+  void loadProjectGraph3D().catch(() => { /* The graph boundary handles failed imports. */ });
+}
 
 class SceneBoundary extends Component<{ onUnavailable: () => void; children: ReactNode }, { failed: boolean }> {
   state = { failed: false };
@@ -157,6 +193,7 @@ type GraphProps = {
   onOpenChunk: (chunkId: string) => void;
   onOpenEvent: (eventId: string) => void;
   onOpenEntity: (entityId: string) => void;
+  onClearSelection?: () => void;
 };
 
 export function ProjectGraphFlow(props: GraphProps) {
@@ -205,6 +242,7 @@ function ProjectGraphCanvas(props: GraphProps) {
   const [sceneUnavailable, setSceneUnavailable] = useState(false);
   const camera = useRef<{ x: number; y: number; z: number } | null>(null);
   const [graphQuery, setGraphQuery] = useState("");
+  const [composingGraphQuery, setComposingGraphQuery] = useState(false);
   const [suggestionsOpen, setSuggestionsOpen] = useState(false);
   const [remoteSuggestionState, setRemoteSuggestionState] = useState<{
     query: string;
@@ -278,6 +316,8 @@ function ProjectGraphCanvas(props: GraphProps) {
     [...new Set(sceneNodes.flatMap((node) => node.category ? [node.category] : []))].sort(),
   [sceneNodes]);
   const category = categories.includes(eventCategory) ? eventCategory : "";
+  const categoryNodes = useMemo(() => category ? nodesForEventCategory(sceneNodes, props.graph, category) : null,
+    [sceneNodes, props.graph, category]);
   const sceneData = useMemo(() => buildSceneData({
     nodes: sceneNodes,
     graph: props.graph,
@@ -288,6 +328,7 @@ function ProjectGraphCanvas(props: GraphProps) {
   const flatScene = useMemo(() => {
     if (!props.universe2D || mode !== "2d") return null;
     const positions = layoutUniverse(sceneData.nodes, sceneData.links);
+    const chunks = new Set(sceneData.nodes.filter((node) => node.kind === "chunk").map((node) => node.id));
     let labeled = 0;
     return {
       nodes: sceneData.nodes.map((node): GraphNode => {
@@ -298,10 +339,17 @@ function ProjectGraphCanvas(props: GraphProps) {
           data: { ...node, expanded: false, labelSide: position.x > 0 ? "left" : "right",
             showLabel: selected || (node.kind === "event" && labeled++ < 8) } };
       }),
-      edges: sceneData.links.map(({ source, target }): GraphEdge => ({
-        id: JSON.stringify([source, target]), source, target, type: "straight", selectable: false,
-        style: { stroke: "#9ccbd6", strokeWidth: 1, opacity: 0.35 }
-      }))
+      links: sceneData.links.flatMap(({ source, target }) => {
+        const from = positions.get(source);
+        const to = positions.get(target);
+        if (!from || !to) return [];
+        return [{
+          key: JSON.stringify([source, target]),
+          from, to,
+          kind: chunks.has(source) ? "chunk-event" : "event-entity",
+          highlighted: source === selectedNodeId || target === selectedNodeId
+        }];
+      })
     };
   }, [props.universe2D, mode, sceneData, selectedNodeId]);
   const { fitView, getNode, setCenter, setViewport } = useReactFlow<GraphNode, GraphEdge>();
@@ -445,8 +493,8 @@ function ProjectGraphCanvas(props: GraphProps) {
   );
   const eventDisplayLimit = getGraphEventDisplayLimit(layoutStyle);
   const localSuggestions = useMemo(
-    () => rankGraphSuggestions(props.graph, graphQuery, 10, eventDisplayLimit),
-    [eventDisplayLimit, graphQuery, props.graph],
+    () => props.onRequestSuggestions ? [] : rankGraphSuggestions(props.graph, graphQuery, 10, eventDisplayLimit),
+    [eventDisplayLimit, graphQuery, props.graph, props.onRequestSuggestions],
   );
   const normalizedSuggestionQuery = graphQuery.trim();
   const remoteSuggestions = useMemo(
@@ -583,7 +631,7 @@ function ProjectGraphCanvas(props: GraphProps) {
   }, [entityTypeOptions, entityTypeQuery]);
 
   const graphModel = useMemo(
-    () =>
+    () => mode === "2d" ?
       buildVisibleGraph({
         initialEntityIds,
         expandedEntityIds,
@@ -607,8 +655,9 @@ function ProjectGraphCanvas(props: GraphProps) {
         selectedEntityTypes,
         layoutStyle,
         layoutRevision,
-      }),
+      }) : null,
     [
+      mode,
       activeQueryLabel,
       chunkById,
       chunkIdByEventId,
@@ -660,6 +709,7 @@ function ProjectGraphCanvas(props: GraphProps) {
   }
 
   useEffect(() => {
+    if (!graphModel) return;
     setNodes(graphModel.nodes);
     setEdges(graphModel.edges);
     if (shouldFitViewRef.current) {
@@ -682,8 +732,7 @@ function ProjectGraphCanvas(props: GraphProps) {
     }
   }, [
     fitView,
-    graphModel.edges,
-    graphModel.nodes,
+    graphModel,
     setEdges,
     setNodes,
     getNode,
@@ -699,7 +748,7 @@ function ProjectGraphCanvas(props: GraphProps) {
 
   useEffect(() => {
     const query = graphQuery.trim();
-    if (!query || !suggestionsOpen || !props.onRequestSuggestions) {
+    if (!query || composingGraphQuery || !suggestionsOpen || !props.onRequestSuggestions) {
       setRemoteSuggestionState({ query: "", loading: false, suggestions: [] });
       return;
     }
@@ -728,7 +777,7 @@ function ProjectGraphCanvas(props: GraphProps) {
           if (controller.signal.aborted) return;
           setRemoteSuggestionState({ query, loading: false, suggestions: [] });
         });
-    }, 250);
+    }, 75);
 
     return () => {
       window.clearTimeout(timer);
@@ -736,6 +785,7 @@ function ProjectGraphCanvas(props: GraphProps) {
     };
   }, [
     eventDisplayLimit,
+    composingGraphQuery,
     graphQuery,
     props.onRequestSuggestions,
     suggestionsOpen,
@@ -907,6 +957,7 @@ function ProjectGraphCanvas(props: GraphProps) {
     eventIdsByEntityId,
     expandedEventIds,
     focusedEventIds,
+    mode,
     queryLinkedNodeIds,
   ]);
 
@@ -915,7 +966,7 @@ function ProjectGraphCanvas(props: GraphProps) {
       setEventCategory("");
       requestGraphNodeFocus(props.selectedExternalId);
     }
-  }, [props.selectedExternalId, props.graph]);
+  }, [mode, props.selectedExternalId, props.graph]);
 
   useEffect(() => {
     if (!props.universe2D || mode !== "2d") return;
@@ -1100,6 +1151,10 @@ function ProjectGraphCanvas(props: GraphProps) {
 
   function requestGraphNodeFocus(nodeId: string) {
     if (!nodeId) return;
+    if (mode === "3d") {
+      setSelectedNodeId(nodeId);
+      return;
+    }
     shouldFitViewRef.current = false;
     pendingCenterNodeIdRef.current = nodeId;
     setSelectedNodeId(nodeId);
@@ -1270,6 +1325,7 @@ function ProjectGraphCanvas(props: GraphProps) {
   }
 
   function selectSuggestion(suggestion: GraphSuggestion) {
+    setEventCategory("");
     const shouldLoadFromProject =
       Boolean(suggestion.remote) ||
       (suggestion.kind === "entity" && Boolean(props.onSelectSuggestion));
@@ -1432,7 +1488,8 @@ function ProjectGraphCanvas(props: GraphProps) {
           <Button type="button" size="sm" variant={mode === "2d" ? "default" : "outline"}
             aria-pressed={mode === "2d"} onClick={() => setMode("2d")}>2D</Button>
           <Button type="button" size="sm" variant={mode === "3d" ? "default" : "outline"}
-            aria-pressed={mode === "3d"} onClick={() => { setSceneUnavailable(false); setMode("3d"); }}>3D</Button>
+            aria-pressed={mode === "3d"} onPointerEnter={preloadProjectGraph3D} onFocus={preloadProjectGraph3D}
+            onClick={() => { setSceneUnavailable(false); setMode("3d"); }}>3D</Button>
         </div>
         <Button type="button" variant="outline" size="sm" onClick={resetGraph}>
           {graphText(props.language, "重置", "Reset")}
@@ -1530,11 +1587,15 @@ function ProjectGraphCanvas(props: GraphProps) {
           <RefreshCw className="h-3.5 w-3.5" />
           {graphText(props.language, "自动重排", "Auto layout")}
         </Button>}
-        {starView && categories.length > 0 && <select
+        {categories.length > 0 && <select
           aria-label={graphText(props.language, "事件分类", "Event category")}
-          className="atlas-universe-category h-8 max-w-36 rounded-md px-2 text-xs"
+          className="atlas-universe-category h-8 max-w-36 rounded-md border border-input bg-background px-2 text-xs"
           value={category}
-          onChange={(event) => { setSelectedNodeId(null); setEventCategory(event.target.value); }}
+          onChange={(event) => {
+            setSelectedNodeId(null);
+            setEventCategory(event.target.value);
+            if (!starView) requestAnimationFrame(() => void fitView({ padding: 0.22, maxZoom: 1, duration: 240 }));
+          }}
         >
           <option value="">{graphText(props.language, "全部事件分类", "All event categories")}</option>
           {categories.map((item) => <option key={item} value={item}>{item}</option>)}
@@ -1552,7 +1613,9 @@ function ProjectGraphCanvas(props: GraphProps) {
             setGraphQuery(nextQuery);
             setSuggestionsOpen(true);
           }}
+          onCompositionStart={() => setComposingGraphQuery(true)}
           onCompositionEnd={(event) => {
+            setComposingGraphQuery(false);
             setGraphQuery(event.currentTarget.value);
             setSuggestionsOpen(true);
           }}
@@ -1561,13 +1624,10 @@ function ProjectGraphCanvas(props: GraphProps) {
             if (event.nativeEvent.isComposing) {
               return;
             }
-            if (event.key === "Enter" && suggestions[0]) {
-              event.preventDefault();
-              selectSuggestion(suggestions[0]);
-              return;
-            }
             if (event.key === "Enter") {
               event.preventDefault();
+              setSuggestionsOpen(false);
+              setEventCategory("");
               props.onSearch?.(graphQuery.trim());
             }
             if (event.key === "Escape") {
@@ -1576,12 +1636,12 @@ function ProjectGraphCanvas(props: GraphProps) {
           }}
           placeholder={graphText(
             props.language,
-            "搜索切片、实体或事件，支持模糊匹配",
-            "Search chunks, entities or events with fuzzy matching",
+            "搜索切片、实体或事件",
+            "Search chunks, entities or events",
           )}
           className="h-9 w-full rounded-lg border border-input bg-background/95 pl-9 pr-3 text-sm shadow-lg outline-none backdrop-blur focus-visible:ring-2 focus-visible:ring-ring"
         />
-        {suggestionsOpen && graphQuery.trim() ? (
+        {suggestionsOpen && !composingGraphQuery && graphQuery.trim() ? (
           <div className="mt-1 max-h-72 overflow-y-auto rounded-lg border border-border bg-background p-1 shadow-xl">
             {suggestions.length > 0 ? (
               suggestions.map((suggestion) => (
@@ -1612,8 +1672,8 @@ function ProjectGraphCanvas(props: GraphProps) {
               <div className="px-3 py-2 text-xs text-muted-foreground">
                 {graphText(
                   props.language,
-                  "没有找到相似切片、实体或事件",
-                  "No similar chunk, entity or event found",
+                  "没有找到匹配的切片、实体或事件",
+                  "No matching chunk, entity or event found",
                 )}
               </div>
             )}
@@ -1645,11 +1705,11 @@ function ProjectGraphCanvas(props: GraphProps) {
         onSelectAll={() => { setEntityFilterUsed(true); selectAllEntityTypes(); }}
         onClear={() => { setEntityFilterUsed(true); clearEntityTypeFilter(); }}
       />
-      <div className={cn("absolute inset-0", mode === "3d" && "invisible pointer-events-none")} aria-hidden={mode === "3d"}>
+      {mode === "2d" && <div className="absolute inset-0">
       <ReactFlow<GraphNode, GraphEdge>
         className="sag-graph-flow"
-        nodes={flatScene?.nodes ?? nodes}
-        edges={flatScene?.edges ?? edges}
+        nodes={flatScene?.nodes ?? (categoryNodes ? nodes.filter((node) => categoryNodes.has(node.id)) : nodes)}
+        edges={flatScene ? [] : categoryNodes ? edges.filter((edge) => categoryNodes.has(edge.source) && categoryNodes.has(edge.target)) : edges}
         edgeTypes={graphEdgeTypes}
         nodeTypes={graphNodeTypes}
         defaultEdgeOptions={{ zIndex: 0 }}
@@ -1669,6 +1729,18 @@ function ProjectGraphCanvas(props: GraphProps) {
         proOptions={{ hideAttribution: true }}
       >
         {!props.universe2D && <Background variant={BackgroundVariant.Dots} gap={24} size={1} />}
+        {flatScene && <ViewportPortal>
+          <svg className="atlas-universe-links" width={1} height={1} aria-hidden="true">
+            {flatScene.links.map((link) => <line
+              key={link.key}
+              data-universe-link={link.kind}
+              data-highlighted={link.highlighted}
+              x1={link.from.x * 3 + 12.5} y1={-link.from.y * 3 + 12.5}
+              x2={link.to.x * 3 + 12.5} y2={-link.to.y * 3 + 12.5}
+              vectorEffect="non-scaling-stroke"
+            />)}
+          </svg>
+        </ViewportPortal>}
         <Controls showInteractive={false} />
         {!props.universe2D && <MiniMap
           pannable
@@ -1686,21 +1758,26 @@ function ProjectGraphCanvas(props: GraphProps) {
           maskColor="rgba(238,242,247,0.72)"
         />}
       </ReactFlow>
-      </div>
+      </div>}
       {mode === "3d" && (
         <SceneBoundary onUnavailable={unavailable}>
-          <Suspense fallback={<div role="status" className="grid h-full place-items-center text-sm text-muted-foreground">
-            {graphText(props.language, "正在加载 3D 图谱", "Loading 3D graph")}
-          </div>}>
             <ProjectGraph3D data={sceneData} selectedId={selectedNodeId} camera={camera}
-              onUnavailable={unavailable} onClear={() => setSelectedNodeId(null)}
+              loadingLabel={graphText(props.language, "正在加载 3D 图谱", "Loading 3D graph")}
+              onUnavailable={unavailable} onClear={() => {
+                setSelectedNodeId(null);
+                props.onClearSelection?.();
+              }}
               onSelect={(id) => { const node = sceneData.nodes.find((item) => item.id === id); if (node) selectGraphNode(id, node); }} />
-          </Suspense>
           {sceneData.cropped && <span className="pointer-events-none absolute bottom-3 left-3 rounded bg-background/85 px-2 py-1 text-xs text-muted-foreground">
             {graphText(props.language, "3D 已限制显示范围，搜索可聚焦更多节点。", "3D display is capped. Search to focus other nodes.")}
           </span>}
         </SceneBoundary>
       )}
+      {effectiveFocus?.query && props.graph.scope === "focus" &&
+        !props.graph.events.length && !props.graph.entities.length && !props.graph.chunks.length && (
+          <p role="status" className="atlas-empty-graph">{graphText(props.language,
+            "没有找到该关键词的事件、实体或原文。", "No events, entities or source text matched this keyword.")}</p>
+        )}
     </div>
   );
 }
@@ -1709,13 +1786,14 @@ function RichGraphNode({ data }: NodeProps<GraphNode>) {
   const nodeData = data as GraphNodeData;
   const isQuestion = nodeData.kind === "question";
   return (
-    <div className="sag-rich-graph-node" title={nodeData.label}>
+    <div className="sag-rich-graph-node" title={[nodeData.label, nodeData.category].filter(Boolean).join(" · ")}>
       <Handle
         type="target"
         position={Position.Top}
         isConnectable={false}
         className="sag-rich-graph-handle"
       />
+      <div className="atlas-2d-node-content">
       <div
         className={cn(
           "sag-rich-graph-label",
@@ -1725,6 +1803,8 @@ function RichGraphNode({ data }: NodeProps<GraphNode>) {
         )}
       >
         <RichTextFragment text={nodeData.label} />
+      </div>
+      {nodeData.kind === "event" && nodeData.category && <span className="atlas-2d-event-category" data-event-category="">{nodeData.category}</span>}
       </div>
       <Handle
         type="source"
@@ -1739,13 +1819,11 @@ function RichGraphNode({ data }: NodeProps<GraphNode>) {
 function UniverseGraphNode({ data }: NodeProps<GraphNode>) {
   return (
     <div className="atlas-universe-node" data-kind={data.kind} title={[data.label, data.category].filter(Boolean).join(" · ")}>
-      <Handle type="target" position={Position.Top} isConnectable={false} />
       <span className="atlas-universe-star" aria-hidden="true" />
       <span className="atlas-universe-label" data-kind={data.kind} data-visible={data.showLabel} data-side={data.labelSide}>
         {data.category && <small data-event-category="">{data.category}</small>}
         <strong>{data.label}</strong>
       </span>
-      <Handle type="source" position={Position.Bottom} isConnectable={false} />
     </div>
   );
 }
@@ -2281,6 +2359,7 @@ function buildVisibleGraph(input: {
         id: event.id,
         label: event.title,
         kind: "event",
+        category: event.category?.trim() || undefined,
         expanded: input.expandedEventIds.has(event.id),
         x: position.x,
         y: position.y,
@@ -2589,6 +2668,7 @@ function createGraphNode(input: {
   y: number;
   root?: boolean;
   entityType?: string | null;
+  category?: string;
 }): GraphNode {
   const nodeWidth =
     input.kind === "question"
@@ -2618,6 +2698,7 @@ function createGraphNode(input: {
       expanded: input.expanded,
       entityType,
       entityTypeColor,
+      category: input.category,
     },
     style: {
       width: nodeWidth,
@@ -3590,15 +3671,7 @@ function graphMatchScore(label: string, normalizedQuery: string): number {
   if (normalizedLabel.includes(normalizedQuery)) {
     return 90 - Math.min(20, normalizedLabel.length - normalizedQuery.length);
   }
-  if (normalizedQuery.includes(normalizedLabel)) return 82;
-  const similarity = trigramSimilarity(normalizedLabel, normalizedQuery);
-  if (similarity >= 0.18) return Math.round(similarity * 70);
-  return isSubsequence(normalizedQuery, normalizedLabel)
-    ? Math.max(
-        10,
-        Math.round((normalizedQuery.length / normalizedLabel.length) * 45),
-      )
-    : 0;
+  return 0;
 }
 
 function normalizeGraphText(value: string): string {
@@ -3606,36 +3679,6 @@ function normalizeGraphText(value: string): string {
     .normalize("NFKC")
     .toLocaleLowerCase()
     .replace(/[\s\p{P}\p{S}]+/gu, "");
-}
-
-function trigramSimilarity(left: string, right: string): number {
-  if (left.length < 2 || right.length < 2) return 0;
-  const leftParts = ngrams(left, Math.min(3, left.length));
-  const rightParts = ngrams(right, Math.min(3, right.length));
-  let intersection = 0;
-  for (const part of leftParts) {
-    if (rightParts.has(part)) intersection += 1;
-  }
-  return (
-    intersection / Math.max(1, leftParts.size + rightParts.size - intersection)
-  );
-}
-
-function ngrams(value: string, size: number): Set<string> {
-  const parts = new Set<string>();
-  for (let index = 0; index <= value.length - size; index += 1) {
-    parts.add(value.slice(index, index + size));
-  }
-  return parts;
-}
-
-function isSubsequence(needle: string, haystack: string): boolean {
-  let index = 0;
-  for (const character of haystack) {
-    if (character === needle[index]) index += 1;
-    if (index >= needle.length) return true;
-  }
-  return false;
 }
 
 const ENTITY_TYPE_FILTER_PANEL_TOP = 116;
