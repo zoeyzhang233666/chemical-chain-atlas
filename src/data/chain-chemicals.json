@@ -97,7 +97,7 @@
     "formula": "C8H10",
     "aliases": [
       "PX",
-      "1,4-二甲苯"
+      "1,4-二甲苯", "对二甲苯(PX)"
     ]
   },
   {
@@ -171,7 +171,7 @@
     "cas": "80-05-7",
     "formula": "C15H16O2",
     "aliases": [
-      "BPA"
+      "BPA", "双酚A(BPA)"
     ]
   },
   {
@@ -257,7 +257,7 @@
     "formula": "C2H4O",
     "aliases": [
       "EO",
-      "氧化乙烯"
+      "氧化乙烯", "环氧乙烷(EO)"
     ]
   },
   {
@@ -267,7 +267,7 @@
     "formula": "C3H6O",
     "aliases": [
       "PO",
-      "氧化丙烯"
+      "氧化丙烯", "环氧丙烷(PO)"
     ]
   },
   {
@@ -278,7 +278,7 @@
     "aliases": [
       "MEG",
       "EG",
-      "1,2-乙二醇"
+      "1,2-乙二醇", "乙二醇(MEG)", "乙二醇(EG)"
     ]
   },
   {
@@ -298,7 +298,7 @@
     "formula": "C6H14O4",
     "aliases": [
       "TEG",
-      "三乙二醇"
+      "三乙二醇", "三甘醇(TEG)"
     ]
   },
   {
@@ -318,7 +318,7 @@
     "formula": "C4H10O2",
     "aliases": [
       "BDO",
-      "1,4-BDO"
+      "1,4-BDO", "1,4-丁二醇(BDO)"
     ]
   },
   {
@@ -327,7 +327,7 @@
     "cas": "109-99-9",
     "formula": "C4H8O",
     "aliases": [
-      "THF"
+      "THF", "四氢呋喃(THF)"
     ]
   },
   {
@@ -337,7 +337,7 @@
     "formula": "C3H3N",
     "aliases": [
       "AN",
-      "乙烯基氰"
+      "乙烯基氰", "丙烯腈(AN)"
     ]
   },
   {
@@ -352,7 +352,7 @@
     "cas": "80-62-6",
     "formula": "C5H8O2",
     "aliases": [
-      "MMA"
+      "MMA", "甲基丙烯酸甲酯(MMA)"
     ]
   },
   {
@@ -372,7 +372,7 @@
     "formula": "C2H3Cl",
     "aliases": [
       "VCM",
-      "氯乙烯单体"
+      "氯乙烯单体", "氯乙烯(VCM)"
     ]
   },
   {
@@ -485,7 +485,7 @@
     "cas": "623-53-0",
     "formula": "C4H8O3",
     "aliases": [
-      "EMC"
+      "EMC", "碳酸甲乙酯(EMC)"
     ]
   },
   {
@@ -823,28 +823,28 @@
     "english": "Polyethylene",
     "cas": "9002-88-4",
     "aliases": [
-      "PE"
+      "PE", "聚乙烯(PE)"
     ]
   },
   {
     "name": "高密度聚乙烯",
     "english": "High-density polyethylene",
     "aliases": [
-      "HDPE"
+      "HDPE", "高密度聚乙烯(HDPE)"
     ]
   },
   {
     "name": "低密度聚乙烯",
     "english": "Low-density polyethylene",
     "aliases": [
-      "LDPE"
+      "LDPE", "低密度聚乙烯(LDPE)"
     ]
   },
   {
     "name": "线型低密度聚乙烯",
     "english": "Linear low-density polyethylene",
     "aliases": [
-      "LLDPE"
+      "LLDPE", "线型低密度聚乙烯(LLDPE)"
     ]
   },
   {
@@ -852,7 +852,7 @@
     "english": "Polypropylene",
     "cas": "9003-07-0",
     "aliases": [
-      "PP"
+      "PP", "聚丙烯(PP)"
     ]
   },
   {
@@ -860,7 +860,7 @@
     "english": "Polyvinyl chloride",
     "cas": "9002-86-2",
     "aliases": [
-      "PVC"
+      "PVC", "聚氯乙烯(PVC)"
     ]
   },
   {
@@ -868,7 +868,7 @@
     "english": "Polystyrene",
     "cas": "9003-53-6",
     "aliases": [
-      "PS"
+      "PS", "聚苯乙烯(PS)"
     ]
   },
   {
@@ -877,7 +877,7 @@
     "cas": "25038-59-9",
     "aliases": [
       "PET",
-      "PET树脂"
+      "PET树脂", "聚对苯二甲酸乙二醇酯(PET)"
     ]
   },
   {
@@ -885,7 +885,7 @@
     "english": "Polybutylene terephthalate",
     "cas": "24968-12-5",
     "aliases": [
-      "PBT"
+      "PBT", "聚对苯二甲酸丁二醇酯(PBT)"
     ]
   },
   {
@@ -893,7 +893,7 @@
     "english": "Polyvinyl alcohol",
     "cas": "9002-89-5",
     "aliases": [
-      "PVA"
+      "PVA", "聚乙烯醇(PVA)"
     ]
   },
   {
@@ -926,28 +926,28 @@
     "english": "Polytetrafluoroethylene",
     "cas": "9002-84-0",
     "aliases": [
-      "PTFE"
+      "PTFE", "聚四氟乙烯(PTFE)"
     ]
   },
   {
     "name": "聚碳酸酯",
     "english": "Polycarbonate",
     "aliases": [
-      "PC"
+      "PC", "聚碳酸酯(PC)"
     ]
   },
   {
     "name": "聚氨酯",
     "english": "Polyurethane",
     "aliases": [
-      "PU"
+      "PU", "聚氨酯(PU)"
     ]
   },
   {
     "name": "聚乳酸",
     "english": "Polylactic acid",
     "aliases": [
-      "PLA"
+      "PLA", "聚乳酸(PLA)"
     ]
   },
   {
@@ -956,7 +956,7 @@
     "aliases": [
       "PA6",
       "尼龙6",
-      "锦纶6"
+      "锦纶6", "聚酰胺6(PA6)"
     ]
   },
   {
@@ -972,7 +972,7 @@
     "name": "丁苯橡胶",
     "english": "Styrene-butadiene rubber",
     "aliases": [
-      "SBR"
+      "SBR", "丁苯橡胶(SBR)"
     ]
   },
   {
@@ -980,21 +980,21 @@
     "english": "Polybutadiene rubber",
     "aliases": [
       "BR",
-      "顺式聚丁二烯橡胶"
+      "顺式聚丁二烯橡胶", "顺丁橡胶(BR)"
     ]
   },
   {
     "name": "丁腈橡胶",
     "english": "Nitrile butadiene rubber",
     "aliases": [
-      "NBR"
+      "NBR", "丁腈橡胶(NBR)"
     ]
   },
   {
     "name": "三元乙丙橡胶",
     "english": "Ethylene propylene diene rubber",
     "aliases": [
-      "EPDM"
+      "EPDM", "三元乙丙橡胶(EPDM)"
     ]
   },
   {
@@ -1002,14 +1002,14 @@
     "english": "Acrylonitrile butadiene styrene",
     "aliases": [
       "ABS",
-      "ABS树脂"
+      "ABS树脂", "丙烯腈-丁二烯-苯乙烯共聚物(ABS)"
     ]
   },
   {
     "name": "聚丙烯酰胺",
     "english": "Polyacrylamide",
     "aliases": [
-      "PAM"
+      "PAM", "聚丙烯酰胺(PAM)"
     ]
   },
   {
@@ -1219,7 +1219,7 @@
   {"name": "丙烯酸正丁酯", "english": "n-Butyl acrylate", "cas": "141-32-2", "formula": "C7H12O2", "aliases": ["丙烯酸丁酯", "BA"]},
   {"name": "丙烯酸-2-乙基己酯", "english": "2-Ethylhexyl acrylate", "cas": "103-11-7", "formula": "C11H20O2", "aliases": ["丙烯酸2-乙基己酯", "丙烯酸异辛酯", "2-EHA"]},
   {"name": "甲基丙烯酸", "english": "Methacrylic acid", "cas": "79-41-4", "formula": "C4H6O2"},
-  {"name": "丙烯酰胺", "english": "Acrylamide", "cas": "79-06-1", "formula": "C3H5NO", "aliases": ["AM"]},
+  {"name": "丙烯酰胺", "english": "Acrylamide", "cas": "79-06-1", "formula": "C3H5NO", "aliases": ["AM", "丙烯酰胺(AM)"]},
   {"name": "环戊二烯", "english": "Cyclopentadiene", "cas": "542-92-7", "formula": "C5H6", "aliases": ["CPD"]},
   {"name": "双环戊二烯", "english": "Dicyclopentadiene", "cas": "77-73-6", "formula": "C10H12", "aliases": ["DCPD"]},
   {"name": "富马酸", "english": "Fumaric acid", "cas": "110-17-8", "formula": "C4H4O4", "aliases": ["反丁烯二酸"]},
@@ -1235,7 +1235,7 @@
   {"name": "多聚甲醛", "english": "Paraformaldehyde", "cas": "30525-89-4"},
   {"name": "二元乙丙橡胶", "english": "Ethylene-propylene copolymer", "aliases": ["EPM"]},
   {"name": "乙叉降冰片烯", "english": "Ethylidene norbornene", "cas": "16219-75-3", "formula": "C9H12", "aliases": ["5-亚乙基-2-降冰片烯", "ENB"]},
-  {"name": "苯乙烯-丁二烯-苯乙烯嵌段共聚物", "english": "Styrene-butadiene-styrene block copolymer", "aliases": ["SBS"]},
+  {"name": "苯乙烯-丁二烯-苯乙烯嵌段共聚物", "english": "Styrene-butadiene-styrene block copolymer", "aliases": ["SBS", "苯乙烯-丁二烯-苯乙烯嵌段共聚物(SBS)"]},
   {"name": "可发性聚苯乙烯", "english": "Expandable polystyrene", "aliases": ["EPS树脂"]},
   {"name": "磷酸二氢铵", "english": "Ammonium dihydrogen phosphate", "cas": "7722-76-1", "formula": "NH4H2PO4", "aliases": ["磷酸一铵", "Monoammonium phosphate"]},
   {"name": "磷酸氢二铵", "english": "Diammonium hydrogen phosphate", "cas": "7783-28-0", "formula": "(NH4)2HPO4", "aliases": ["磷酸二铵", "Diammonium phosphate"]},
@@ -1270,13 +1270,13 @@
   {"name": "异丙醇", "english": "Isopropyl alcohol", "cas": "67-63-0", "formula": "C3H8O", "aliases": ["2-丙醇"]},
   {"name": "氢氧化钾", "english": "Potassium hydroxide", "cas": "1310-58-3", "formula": "KOH", "aliases": ["苛性钾"]},
   {"name": "氟化铵", "english": "Ammonium fluoride", "cas": "12125-01-8", "formula": "NH4F"},
-  {"name": "四甲基氢氧化铵", "english": "Tetramethylammonium hydroxide", "cas": "75-59-2", "formula": "C4H13NO", "aliases": ["TMAH"]},
+  {"name": "四甲基氢氧化铵", "english": "Tetramethylammonium hydroxide", "cas": "75-59-2", "formula": "C4H13NO", "aliases": ["TMAH", "四甲基氢氧化铵(TMAH)"]},
   {"name": "四氟化碳", "english": "Carbon tetrafluoride", "cas": "75-73-0", "formula": "CF4", "aliases": ["四氟甲烷"]},
   {"name": "三氟甲烷", "english": "Trifluoromethane", "cas": "75-46-7", "formula": "CHF3", "aliases": ["HFC-23"]},
   {"name": "六氟化硫", "english": "Sulfur hexafluoride", "cas": "2551-62-4", "formula": "SF6"},
   {"name": "N-甲基-2-吡咯烷酮", "english": "N-Methyl-2-pyrrolidone", "cas": "872-50-4", "formula": "C5H9NO", "aliases": ["NMP"]},
-  {"name": "N,N-二甲基甲酰胺", "english": "N,N-Dimethylformamide", "cas": "68-12-2", "formula": "C3H7NO", "aliases": ["DMF", "二甲基甲酰胺"]},
-  {"name": "二甲基亚砜", "english": "Dimethyl sulfoxide", "cas": "67-68-5", "formula": "C2H6OS", "aliases": ["DMSO"]},
+  {"name": "N,N-二甲基甲酰胺", "english": "N,N-Dimethylformamide", "cas": "68-12-2", "formula": "C3H7NO", "aliases": ["DMF", "二甲基甲酰胺", "N,N-二甲基甲酰胺(DMF)"]},
+  {"name": "二甲基亚砜", "english": "Dimethyl sulfoxide", "cas": "67-68-5", "formula": "C2H6OS", "aliases": ["DMSO", "二甲基亚砜(DMSO)"]},
   {"name": "苯并三氮唑", "english": "Benzotriazole", "cas": "95-14-7", "formula": "C6H5N3"},
   {"name": "一乙醇胺", "english": "Monoethanolamine", "cas": "141-43-5", "formula": "C2H7NO", "aliases": ["单乙醇胺", "2-氨基乙醇"]},
   {"name": "二乙醇胺", "english": "Diethanolamine", "cas": "111-42-2", "formula": "C4H11NO2"},

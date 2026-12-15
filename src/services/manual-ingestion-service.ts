@@ -8,7 +8,7 @@ import type { ManualKnowledgeDocument, ManualKnowledgeEntity, ManualKnowledgeEve
 import { logger } from "../observability/logger.js";
 import type { IngestDocumentResult, IngestProgressUpdate } from "../types.js";
 
-const DEFAULT_CHUNK_BATCH_SIZE = 48;
+const DEFAULT_CHUNK_BATCH_SIZE = 96;
 const MAX_CHUNK_BATCH_SIZE = 200;
 
 type ManualIngestProgress = (update: IngestProgressUpdate) => void;
@@ -306,23 +306,23 @@ async function saveManualEntities(client: PoolClient, sourceId: string, entries:
   const { rows: candidates } = await client.query<{
     input_id: string; id: string; name: string; normalized_name: string;
   }>(`
-    select incoming.id as input_id, coalesce(exact.id, candidate.id) as id,
-      coalesce(exact.name, candidate.name) as name,
-      coalesce(exact.normalized_name, candidate.normalized_name) as normalized_name
-    from jsonb_to_recordset($2::jsonb) as incoming(id uuid, type text, normalized_name text, legacy_name text)
-    left join entities exact
-      on exact.source_id = $1 and exact.type = incoming.type and exact.normalized_name = incoming.normalized_name
-    left join lateral (
-      select existing.id, existing.name, existing.normalized_name
-      from entities existing
-      where exact.id is null and existing.source_id = $1 and lower(existing.type) = incoming.type
-        and (existing.normalized_name in (incoming.normalized_name, incoming.legacy_name)
-          or existing.normalized_name % incoming.legacy_name or lower(existing.name) = incoming.legacy_name)
-      order by (existing.normalized_name = incoming.normalized_name) desc,
-        similarity(existing.normalized_name, incoming.legacy_name) desc, existing.created_at
-      limit 20
-    ) candidate on true
-    where exact.id is not null or candidate.id is not null
+    with incoming as (
+      select * from jsonb_to_recordset($2::jsonb)
+        as item(id uuid, type text, normalized_name text, legacy_name text)
+    )
+    select i.id as input_id, matched.id, matched.name, matched.normalized_name
+    from incoming i
+    cross join lateral (
+      select e.id, e.name, e.normalized_name, e.created_at, 0 as priority
+      from entities e where e.source_id = $1 and e.type = i.type
+        and e.normalized_name = i.normalized_name
+      union all
+      select e.id, e.name, e.normalized_name, e.created_at, 1 as priority
+      from entities e where e.source_id = $1 and lower(e.type) = i.type
+        and (e.normalized_name <> atlas_import_key(e.normalized_name) or e.type <> lower(e.type))
+        and atlas_import_key(e.normalized_name) in (i.normalized_name, atlas_import_key(i.legacy_name))
+    ) matched
+    order by matched.priority, matched.created_at, matched.id
   `, [sourceId, incomingRows]);
 
   const byInputId = new Map(entries.map((entry) => [entry.id, entry]));

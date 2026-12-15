@@ -1203,20 +1203,22 @@ export async function getEventDetail(input: {
 export async function listDocumentsBySource(input: {
   sourceId: string;
   tenantId: string;
-  limit: number;
+  limit?: number;
   includeArchived?: boolean;
 }): Promise<DocumentRecord[]> {
   const archiveSql = input.includeArchived ? "" : "and d.archived_at is null";
   const result = await pool.query(
     `
-      select d.*
+      select d.id, d.source_id, d.title, d.status, d.parse_status, d.metadata,
+             d.source_name, d.source_type, d.source_date, d.source_author, d.source_url,
+             d.created_at, d.updated_at, d.archived_at
       from documents d
       join sources s on s.id = d.source_id
       where d.source_id = $1 and s.tenant_id = $2 ${archiveSql}
       order by d.created_at desc, d.id
       limit $3
     `,
-    [input.sourceId, input.tenantId, input.limit]
+    [input.sourceId, input.tenantId, input.limit ?? null]
   );
   return result.rows.map(documentFromRow);
 }
@@ -1295,7 +1297,7 @@ export async function deleteDocument(input: {
         from documents d
         join sources s on s.id = d.source_id
         where d.id = $1 and s.tenant_id = $2
-        for no key update of s
+        for no key update of s, d
       `,
       [input.documentId, input.tenantId]
     );
@@ -1330,7 +1332,10 @@ export async function deleteDocument(input: {
       [input.documentId]
     );
 
-    await client.query(
+    // Delete events before chunks to avoid a pointless ON DELETE SET NULL
+    // update (including all event indexes) for every chunk of the document.
+    await client.query("delete from events where document_id = $1", [input.documentId]);
+    const removed = await client.query(
       `
         delete from documents d
         using sources s
@@ -1338,6 +1343,10 @@ export async function deleteDocument(input: {
       `,
       [input.documentId, input.tenantId]
     );
+    if (removed.rowCount !== 1) {
+      await client.query("rollback");
+      return false;
+    }
     await client.query("commit");
     return true;
   } catch (error) {
@@ -1348,87 +1357,76 @@ export async function deleteDocument(input: {
   }
 }
 
-export async function getProjectStats(input: {
-  sourceId: string;
-  tenantId: string;
-}): Promise<ProjectStatsRecord> {
-  const sourceResult = await pool.query(
+// A single snapshot keeps the totals consistent during concurrent imports.
+// Shared entities count once if at least one visible event still references them.
+async function countAssets(sourceId: string | null, documentId: string | null, tenantId: string) {
+  const { rows } = await pool.query<ProjectStatsRecord>(
     `
-      select id
-      from sources
-      where id = $1
-        and tenant_id = $2
-      limit 1
+      with visible as materialized (
+        select d.id from documents d join sources s on s.id = d.source_id
+        where s.tenant_id = $1 and
+          case when $3::uuid is null then d.source_id = $2 and d.archived_at is null
+               else d.id = $3 end
+      ), active_events as materialized (
+        select e.id from events e join visible v on v.id = e.document_id
+        where e.deleted_at is null
+      )
+      select (select count(*)::int from visible) as "documentCount",
+        (select count(*)::int from source_chunks c join visible v on v.id = c.document_id) as "chunkCount",
+        (select count(*)::int from active_events) as "eventCount",
+        (select count(distinct ee.entity_id)::int from active_events e
+          join event_entities ee on ee.event_id = e.id) as "entityCount"
     `,
-    [input.sourceId, input.tenantId]
+    [tenantId, sourceId, documentId]
   );
+  return rows[0];
+}
 
-  if (!sourceResult.rows[0]) {
-    return {
-      documentCount: 0,
-      chunkCount: 0,
-      eventCount: 0,
-      entityCount: 0
-    };
-  }
+export async function getDocumentStats(input: { documentId: string; tenantId: string }) {
+  return countAssets(null, input.documentId, input.tenantId);
+}
 
-  const documentsResult = await pool.query(
-    `
-      select id
-      from documents
-      where source_id = $1
-        and archived_at is null
-    `,
-    [input.sourceId]
-  );
-  const documentIds = documentsResult.rows.map((row) => String(row.id));
+export async function getProjectStats(input: { sourceId: string; tenantId: string }) {
+  return countAssets(input.sourceId, null, input.tenantId);
+}
 
-  const entitiesResult = await pool.query(
-    `
-      select count(*)::int as count
-      from entities
-      where source_id = $1
-    `,
-    [input.sourceId]
-  );
-
-  if (documentIds.length === 0) {
-    return {
-      documentCount: 0,
-      chunkCount: 0,
-      eventCount: 0,
-      entityCount: Number(entitiesResult.rows[0]?.count ?? 0)
-    };
-  }
-
-  const [chunksResult, eventsResult] = await Promise.all([
-    pool.query(
-      `
-        select count(*)::int as count
-        from source_chunks
-        where source_id = $1
-          and document_id = any($2::uuid[])
-      `,
-      [input.sourceId, documentIds]
-    ),
-    pool.query(
-      `
-        select count(*)::int as count
-        from events
-        where source_id = $1
-          and document_id = any($2::uuid[])
-          and deleted_at is null
-      `,
-      [input.sourceId, documentIds]
+// Deliberately separate from identity matching. A mention is only a citation.
+export async function searchAtlasMentions(input: { tenantId: string; projectId?: string; term: string }) {
+  // Fetch one extra per section to detect truncation without a full count.
+  const pageSize = 20;
+  // Do not treat an acronym embedded in a longer alphanumeric token as a mention.
+  const matches = (body: string) => /^[a-z0-9]+$/i.test(input.term)
+    ? `${body} ~* ('(^|[^a-z0-9])' || $3 || '([^a-z0-9]|$)')`
+    : /[a-z]/i.test(input.term) ? `strpos(lower(${body}),lower($3)) > 0` : `strpos(${body},$3) > 0`;
+  const result = await pool.query<{
+    id: string; kind: "event" | "chunk"; title: string; snippet: string; project: string; document: string
+  }>(`
+    with docs as materialized (
+      select d.id, d.title as document, s.name as project
+      from sources s join documents d on d.source_id=s.id
+      where s.tenant_id=$1 and ($2::uuid is null or s.id=$2)
+        and s.archived_at is null and d.archived_at is null
+    ), hits as (
+      (select e.id, 'event' as kind, e.title, d.project, d.document,
+         concat_ws(' ', e.title, e.summary, e.content) as body,
+         case when strpos(lower(e.title),lower($3)) > 0 then 0 else 1 end as priority
+       from docs d join events e on e.document_id=d.id
+       where e.deleted_at is null and ${matches("concat_ws(' ', e.title,e.summary,e.content)")}
+       order by priority, e.id limit $4)
+      union all
+      (select c.id, 'chunk', coalesce(c.heading,''), d.project, d.document,
+         concat_ws(' ', c.heading, c.content), 2
+       from docs d join source_chunks c on c.document_id=d.id
+       where ${matches("concat_ws(' ',c.heading,c.content)")}
+       order by c.id limit $4)
     )
-  ]);
-
-  return {
-    documentCount: documentIds.length,
-    chunkCount: Number(chunksResult.rows[0]?.count ?? 0),
-    eventCount: Number(eventsResult.rows[0]?.count ?? 0),
-    entityCount: Number(entitiesResult.rows[0]?.count ?? 0)
-  };
+    select id,kind,title,project,document,
+      substring(body from greatest(1,strpos(lower(body),lower($3))-46) for 160) as snippet
+    from hits order by priority, id
+  `, [input.tenantId, input.projectId ?? null, input.term, pageSize + 1]);
+  const counts = { event: 0, chunk: 0 };
+  const hits = result.rows.filter(hit => ++counts[hit.kind] <= pageSize);
+  return { hits, hasMore: hits.length < result.rows.length };
 }
 
 export async function getProjectGraph(input: {
@@ -1778,7 +1776,9 @@ export async function getDocumentDetail(input: {
 }): Promise<(DocumentRecord & { source: SourceRecord }) | null> {
   const result = await pool.query(
     `
-      select d.*, s.id as source_id_for_source, s.tenant_id, s.name as project_source_name,
+      select d.id, d.source_id, d.title, d.status, d.parse_status, d.metadata,
+             d.source_name, d.source_type, d.source_date, d.source_author, d.source_url,
+             d.created_at, d.updated_at, d.archived_at, s.id as source_id_for_source, s.tenant_id, s.name as project_source_name,
              s.description as source_description, s.metadata as source_metadata
       from documents d
       join sources s on s.id = d.source_id
@@ -2374,7 +2374,6 @@ export async function getKnowledgeAssetsByChunkIds(input: {
   };
 }
 
-const ATLAS_TREE_MATCH_LIMIT = 12;
 const KNOWLEDGE_ENTITY_PAGE_SIZE = 200;
 const KNOWLEDGE_BUNDLE_ENTITY_BATCH = 200;
 
@@ -2404,13 +2403,76 @@ function atlasEntityGroupKey(entity: { id: string; name: string; type: string; s
   return JSON.stringify([entity.sourceId, name, material ? "material-role" : type || entity.id]);
 }
 
+// One event can contain several aliases, or the same name in multiple roles.
+// Count once per topic and document. Keep the identifiers scoped to the caller.
+export async function atlasTopicEvidence(input: {
+  tenantId: string;
+  projectId?: string;
+  groups: string[][];
+}) {
+  if (!input.groups.length) return { documents: [], counts: [] };
+  const result = await pool.query<{
+    topic: number; document_id: string; title: string; project: string; events: number;
+  }>(`
+    with requested as (
+      select ordinality::int - 1 as topic, jsonb_array_elements_text(ids)::uuid as entity_id
+      from jsonb_array_elements($1::jsonb) with ordinality as groups(ids, ordinality)
+    )
+    select r.topic, d.id as document_id, d.title, s.name as project, count(distinct e.id)::int as events
+    from requested r
+    join entities ent on ent.id = r.entity_id
+    join sources s on s.id = ent.source_id and s.tenant_id = $2 and s.archived_at is null
+    join event_entities ee on ee.entity_id = ent.id
+    join events e on e.id = ee.event_id and e.source_id = s.id and e.deleted_at is null
+    join documents d on d.id = e.document_id and d.source_id = s.id and d.archived_at is null
+    where ($3::uuid is null or s.id = $3)
+    group by r.topic, d.id, s.id
+  `, [JSON.stringify(input.groups), input.tenantId, input.projectId ?? null]);
+  const documents = new Map<string, { id: string; title: string; project: string }>();
+  const counts = result.rows.map(row => {
+    documents.set(row.document_id, { id: row.document_id, title: row.title, project: row.project });
+    return { topic: row.topic, documentId: row.document_id, events: row.events };
+  });
+  return { documents: [...documents.values()], counts };
+}
+
 export async function matchChainAtlasEntities(input: {
+  compact?: boolean;
   names: string[];
   tenantId: string;
   projectId?: string;
 }) {
   const names = [...new Set(input.names)];
   if (names.length === 0) return [];
+  if (input.compact) {
+    // One indexed probe per distinct spelling. Keep the original query
+    // terms for per-node identity checks, including case-sensitive formulas.
+    const terms = new Map<string, string[]>();
+    for (const name of names) {
+      for (const key of new Set([normalizeEntityName(name), name.toLowerCase()])) {
+        if (!terms.has(key)) terms.set(key, []);
+        terms.get(key)!.push(name);
+      }
+    }
+    // The correlated existence check can stop at the first active event.
+    // OFFSET 0 keeps the planner from scanning all event links for each batch.
+    const matches = await pool.query<{ id: string; name: string; type: string; normalized_name: string }>(`
+      select ent.id, ent.name, ent.type, ent.normalized_name
+      from entities ent join sources s on s.id = ent.source_id
+      where s.tenant_id = $2 and s.archived_at is null
+        and ($3::uuid is null or ent.source_id = $3)
+        and ent.normalized_name = any($1::text[])
+        and exists (
+          select 1 from event_entities ee
+          join events e on e.id = ee.event_id
+          join documents d on d.id = e.document_id
+          where ee.entity_id = ent.id and e.deleted_at is null and d.archived_at is null
+          limit 1 offset 0
+        )
+    `, [[...terms.keys()], input.tenantId, input.projectId ?? null]);
+    return matches.rows.flatMap(({ id, name, type, normalized_name }) =>
+      terms.get(normalized_name)!.map(term => ({ id, name, type, term })));
+  }
   const result = await pool.query<{
     term: string;
     id: string;
@@ -2445,15 +2507,13 @@ export async function matchChainAtlasEntities(input: {
               and e.deleted_at is null and d.archived_at is null
           )
         order by lower(s.name), ent.name, ent.id
-        limit $5
       ) matched
     `,
     [
       names,
       names.map(normalizeEntityName),
       input.tenantId,
-      input.projectId ?? null,
-      ATLAS_TREE_MATCH_LIMIT
+      input.projectId ?? null
     ]
   );
   return result.rows.map(row => ({

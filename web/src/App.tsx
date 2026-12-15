@@ -222,8 +222,18 @@ function AppShell() {
   const [graphFocus, setGraphFocus] = useState<GraphFocus | null>(null);
   const [selectedProjectId, setSelectedProjectId] = useState("");
   const [selectedDocumentId, setSelectedDocumentId] = useState("");
-  const [selectedDocument, setSelectedDocument] =
-    useState<DocumentRecord | null>(null);
+  const selectedDocument = documents.find(d => d.id === selectedDocumentId && d.sourceId === selectedProjectId) ?? null;
+  const [documentStats, setDocumentStats] = useState<ProjectStatsRecord | null>(null);
+  const [documentRevision, setDocumentRevision] = useState(0);
+  const [isDocumentLoading, setIsDocumentLoading] = useState(false);
+  const [assetScope, setAssetScope] = useState<KnowledgeAssetEntityScope>("document");
+  const [deletion, setDeletion] = useState("");
+  const [atlasRevision, setAtlasRevision] = useState(0);
+  const deleting = useRef(false);
+  const currentProject = useRef(selectedProjectId);
+  currentProject.current = selectedProjectId;
+  const archivedVisible = useRef(false);
+  const graphController = useRef<AbortController | null>(null);
   const projectWorkspaceLoadSeqRef = useRef(0);
   const projectGraphLoadSeqRef = useRef(0);
   const projectGraphLoadKeyRef = useRef("");
@@ -254,6 +264,7 @@ function AppShell() {
   const drawerRequest = useRef<AbortController | null>(null);
   const [showArchivedProjects, setShowArchivedProjects] = useState(false);
   const [showArchivedDocuments, setShowArchivedDocuments] = useState(false);
+  archivedVisible.current = showArchivedDocuments;
   const [newProjectName, setNewProjectName] = useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -286,9 +297,9 @@ function AppShell() {
   const visibleDocuments = useMemo(
     () =>
       documents.filter(
-        (document) => showArchivedDocuments || !document.archivedAt,
+        (document) => document.sourceId === selectedProjectId && (showArchivedDocuments || !document.archivedAt),
       ),
-    [documents, showArchivedDocuments],
+    [documents, showArchivedDocuments, selectedProjectId],
   );
 
   const hasActiveUploads = useMemo(
@@ -354,12 +365,13 @@ function AppShell() {
 
   useEffect(() => {
     if (!selectedProjectId) {
+      graphController.current?.abort();
       projectWorkspaceLoadSeqRef.current += 1;
       projectGraphLoadSeqRef.current += 1;
       projectGraphLoadKeyRef.current = "";
       setDocuments([]);
       setSelectedDocumentId("");
-      setSelectedDocument(null);
+
       setProjectStats(null);
       setProjectGraph(null);
       setProjectChunks([]);
@@ -372,27 +384,57 @@ function AppShell() {
     void loadProjectWorkspace(selectedProjectId);
   }, [selectedProjectId, showArchivedDocuments]);
 
+  // The overview needs only counts. Load a single detail tab if it is visible.
   useEffect(() => {
-    if (!selectedDocumentId) {
-      setSelectedDocument(null);
-      setChunks([]);
-      setEvents([]);
-      setEntities([]);
-      return;
+    setChunks([]);
+    setEvents([]);
+    setEntities([]);
+    setDocumentStats(null);
+    setIsDocumentLoading(false);
+    if (!selectedDocument || !knowledgeAssetsVisible || resultView === "search" ||
+        (resultView !== "overview" && assetScope === "project")) return;
+    const { id } = selectedDocument;
+    const controller = new AbortController();
+    const { signal } = controller;
+    setIsDocumentLoading(true);
+    async function load() {
+      if (resultView === "overview") {
+        const { stats } = await api.getDocumentStats(id, signal);
+        if (!signal.aborted) setDocumentStats(stats);
+      } else if (resultView === "chunks") {
+        const { chunks } = await api.listChunks(id, signal);
+        if (!signal.aborted) setChunks(chunks);
+      } else if (resultView === "events") {
+        const { events } = await api.listEvents(id, signal);
+        if (!signal.aborted) setEvents(events);
+      } else if (resultView === "entities") {
+        const { entities } = await api.listEntities(id, signal);
+        if (!signal.aborted) setEntities(entities);
+      }
     }
-    if (knowledgeAssetsVisible) void loadDocumentWorkspace(selectedDocumentId);
-  }, [selectedDocumentId, knowledgeAssetsVisible]);
+    void load().catch(err => {
+      if (!signal.aborted) setError(getErrorMessage(err));
+    }).finally(() => {
+      if (!signal.aborted) setIsDocumentLoading(false);
+    });
+    return () => controller.abort();
+  }, [selectedDocument, knowledgeAssetsVisible, assetScope, resultView, documentRevision]);
 
   useEffect(() => {
-    if (!knowledgeAssetsVisible || !selectedProjectId) return;
+    (window as AtlasDesktopWindow).atlasDesktop?.setWriting?.(Boolean(deletion) || hasActiveUploads);
+  }, [Boolean(deletion), hasActiveUploads]);
+
+  useEffect(() => {
+    if (!knowledgeAssetsVisible || !selectedProjectId || deletion) return;
     let active = true;
+    setProjectStats(null);
     void api.getProjectStats(selectedProjectId).then(({ stats }) => {
       if (active) setProjectStats(stats);
     }, (err) => {
       if (active) setError(getErrorMessage(err));
     });
     return () => { active = false; };
-  }, [knowledgeAssetsVisible, selectedProjectId, documents]);
+  }, [knowledgeAssetsVisible, selectedProjectId, documents, Boolean(deletion)]);
 
   useEffect(() => {
     if (!selectedProjectId) return;
@@ -450,9 +492,10 @@ function AppShell() {
     }
   }
 
-  async function loadProjectWorkspace(projectId: string) {
+  async function loadProjectWorkspace(projectId: string, includeArchived = archivedVisible.current) {
     const loadSeq = projectWorkspaceLoadSeqRef.current + 1;
     projectWorkspaceLoadSeqRef.current = loadSeq;
+    graphController.current?.abort();
     projectGraphLoadSeqRef.current += 1;
     projectGraphLoadKeyRef.current = "";
     try {
@@ -463,48 +506,19 @@ function AppShell() {
       setProjectEntities([]);
       setProjectAssetDataStatus({ ...EMPTY_PROJECT_ASSET_DATA_STATUS });
       setProjectGraphStatus("idle");
-      const { documents: loadedDocuments } = await api.listDocuments(projectId, showArchivedDocuments);
+      const { documents: loadedDocuments } = await api.listDocuments(projectId, includeArchived);
       if (projectWorkspaceLoadSeqRef.current !== loadSeq) return;
       setDocuments(loadedDocuments);
+      setAssetSearch(null);
 
-      if (
-        loadedDocuments[0] &&
-        !loadedDocuments.some((item) => item.id === selectedDocumentId)
-      ) {
-        setSelectedDocumentId(loadedDocuments[0].id);
-      }
-      if (!loadedDocuments[0]) {
-        setSelectedDocumentId("");
-      }
+      setSelectedDocumentId(current =>
+        loadedDocuments.some(item => item.id === current) ? current : loadedDocuments[0]?.id ?? "");
     } catch (err) {
       if (projectWorkspaceLoadSeqRef.current === loadSeq) {
         setDocuments([]);
         setSelectedDocumentId("");
         setError(getErrorMessage(err));
       }
-    }
-  }
-
-  async function loadDocumentWorkspace(documentId: string) {
-    try {
-      setError("");
-      const [
-        documentResponse,
-        chunksResponse,
-        eventsResponse,
-        entitiesResponse,
-      ] = await Promise.all([
-        api.getDocument(documentId),
-        api.listChunks(documentId),
-        api.listEvents(documentId),
-        api.listEntities(documentId),
-      ]);
-      setSelectedDocument(documentResponse.document);
-      setChunks(chunksResponse.chunks);
-      setEvents(eventsResponse.events);
-      setEntities(entitiesResponse.entities);
-    } catch (err) {
-      setError(getErrorMessage(err));
     }
   }
 
@@ -530,7 +544,9 @@ function AppShell() {
     projectGraphLoadKeyRef.current = loadKey;
     try {
       setProjectGraphStatus("loading");
-      const response = await api.getProjectGraph(projectId, input);
+      graphController.current?.abort();
+      graphController.current = new AbortController();
+      const response = await api.getProjectGraph(projectId, input, graphController.current.signal);
       if (projectGraphLoadSeqRef.current !== loadSeq) return;
       setProjectGraph(response.graph);
       setProjectGraphStatus("loaded");
@@ -735,7 +751,7 @@ function AppShell() {
         }
       }
       if (documentId) {
-        await loadDocumentWorkspace(documentId);
+        setDocumentRevision(value => value + 1);
       }
     } catch (err) {
       setError(getErrorMessage(err));
@@ -755,20 +771,21 @@ function AppShell() {
       );
       const completedJobs = latestJobs.filter(
         (job) => (job.status === "COMPLETED" || job.status === "FAILED") &&
-          job.sourceId === selectedProjectId && job.documentId,
+          job.documentId,
       );
-      for (const job of completedJobs) {
-        if (refreshedUploadJobsRef.current.has(job.id)) {
-          continue;
-        }
-        refreshedUploadJobsRef.current.add(job.id);
-        if (selectedProjectId) {
-          await loadProjectWorkspace(selectedProjectId);
-        }
-        if (job.documentId) {
-          setSelectedDocumentId(job.documentId);
+      const fresh = completedJobs.filter(job => !refreshedUploadJobsRef.current.has(job.id));
+      if (fresh.length) {
+        fresh.forEach(job => refreshedUploadJobsRef.current.add(job.id));
+        setAtlasRevision(n => n + 1);
+        const projectId = currentProject.current;
+        const local = fresh.filter(job => job.sourceId === projectId);
+        if (!local.length || !projectId) return;
+        const target = local.find(job => job.status === "COMPLETED");
+        if (target?.documentId) {
+          setSelectedDocumentId(target.documentId);
           setResultView("overview");
         }
+        await loadProjectWorkspace(projectId);
       }
     } catch (err) {
       setError(getErrorMessage(err));
@@ -866,7 +883,7 @@ function AppShell() {
   async function renameDocument(document: DocumentRecord, title: string) {
     const { document: updated } = await api.updateDocument(document.id, { title });
     setDocuments(current => current.map(item => item.id === updated.id ? { ...item, ...updated } : item));
-    setSelectedDocument(current => current?.id === updated.id ? { ...current, ...updated } : current);
+
   }
 
   async function archiveOrRestoreDocument(document: DocumentRecord) {
@@ -886,35 +903,52 @@ function AppShell() {
       } else {
         await api.archiveDocument(document.id);
       }
-      await loadProjectWorkspace(document.sourceId);
-      if (!document.archivedAt && selectedDocumentId === document.id) {
-        setSelectedDocumentId("");
-      }
+      setAtlasRevision(n => n + 1);
+      if (currentProject.current === document.sourceId) await loadProjectWorkspace(document.sourceId);
     } catch (err) {
       setError(getErrorMessage(err));
     }
   }
 
-  async function permanentlyDeleteDocument(document: DocumentRecord) {
-    const confirmed = window.confirm(
-      t(
-        `永久删除文档「${document.title}」？\n\n这会删除相关切片、事件、实体关系，且不可恢复。`,
-        `Permanently delete document "${document.title}"?\n\nThis will delete related chunks, event relations, and entity relations. This action cannot be undone.`,
-      ),
-    );
-    if (!confirmed) {
-      setError("");
-      return;
-    }
+  async function permanentlyDeleteDocuments(items: DocumentRecord[]) {
+    const projectId = selectedProjectId;
+    if (!items.length || deleting.current || !projectId ||
+        items.some(item => item.sourceId !== projectId || item.status === "PROCESSING")) return;
+    const names = items.slice(0, 8).map(item => "• " + item.title).join("\n") + (items.length > 8 ? "\n…" : "");
+    if (!window.confirm(t(
+      `从「${selectedProject?.name}」永久删除 ${items.length} 份文档？\n\n${names}\n\n将一并删除相关切片、事件和独有实体。其他项目中的副本不受影响。无法撤销。`,
+      `Permanently delete ${items.length} document(s) in "${selectedProject?.name}"?\n\n${names}\n\nChunks, events and unshared entities will be deleted. Copies in other projects are unaffected. This cannot be undone.`
+    ))) return;
+    deleting.current = true;
+    setError("");
+    setNotice("");
+    let completed = 0;
+    let failure = "";
     try {
-      setError("");
-      await api.deleteDocument(document.id);
-      await loadProjectWorkspace(document.sourceId);
-      if (selectedDocumentId === document.id) {
-        setSelectedDocumentId("");
+      // One request per transaction. Stop on the first unknown result; never retry a destructive write.
+      for (const item of items) {
+        setDeletion(t(`正在删除 ${completed + 1}/${items.length} · ${item.title}`, `Deleting ${completed + 1}/${items.length} · ${item.title}`));
+        try {
+          const result = await api.deleteDocument(item.id);
+          if (!result?.deleted) throw new Error(t("未收到删除确认", "Deletion not confirmed"));
+          completed++;
+          setDocuments(list => list.filter(d => d.id !== item.id));
+        } catch (err) {
+          failure = `${item.title} · ${getErrorMessage(err)}`;
+          break;
+        }
       }
-    } catch (err) {
-      setError(getErrorMessage(err));
+      setAtlasRevision(n => n + 1);
+      if (currentProject.current === projectId) await loadProjectWorkspace(projectId, archivedVisible.current);
+      if (failure) {
+        setError(t(`已确认删除 ${completed}/${items.length} 份，已停止。请核对列表后重试。 ${failure}`,
+          `Confirmed ${completed}/${items.length}. Stopped. Check the list before retrying. ${failure}`));
+      } else {
+        setNotice(t(`已从「${selectedProject?.name}」永久删除 ${completed} 份文档`, `Deleted ${completed} document(s) from "${selectedProject?.name}"`));
+      }
+    } finally {
+      deleting.current = false;
+      setDeletion("");
     }
   }
 
@@ -937,7 +971,8 @@ function AppShell() {
         ...input,
       });
       refreshedUploadJobsRef.current.delete(response.job.id);
-      setUploadJobs((current) => [response.job, ...current].slice(0, 20));
+      setUploadJobs(current => [response.job, ...current].filter((job, index) =>
+        index < 20 || job.status === "QUEUED" || job.status === "RUNNING"));
       setIsUploadQueueExpanded(true);
     } catch (err) {
       const message = getErrorMessage(err);
@@ -965,7 +1000,8 @@ function AppShell() {
         ...input,
       });
       refreshedUploadJobsRef.current.delete(response.job.id);
-      setUploadJobs((current) => [response.job, ...current].slice(0, 20));
+      setUploadJobs(current => [response.job, ...current].filter((job, index) =>
+        index < 20 || job.status === "QUEUED" || job.status === "RUNNING"));
       setIsUploadQueueExpanded(true);
     } catch (err) {
       const message = getErrorMessage(err);
@@ -1163,6 +1199,8 @@ function AppShell() {
   }
 
   async function openAtlasKnowledge(input: {
+    confirmedIds?: string[];
+    document?: { id: string; title: string };
     names: string[];
     title: string;
     chemical?: Chemical;
@@ -1171,9 +1209,20 @@ function AppShell() {
     const request = beginDrawerLoad("entity", input.title);
     try {
       const chemical = input.chemical;
-      const bundle = await api.getAtlasKnowledgeByNames(input.names, input.projectId, request.signal);
+      // A second, case-folded name lookup could expand a literal formula
+      // or grade to unrelated records. Reuse the exact project-scoped IDs.
+      const bundle = input.confirmedIds
+        ? await api.getEntitiesKnowledgeBundle(input.confirmedIds, request.signal)
+        : chemical ? await api.getChemicalKnowledgeBundle({
+            terms: chemicalIdentityTerms(chemical), chemicalName: chemical.name,
+            cas: chemical.cas, projectId: input.projectId
+          }, request.signal)
+        : await api.getAtlasKnowledgeByNames(input.names, input.projectId, request.signal);
       if (request.signal.aborted) return;
-      if (bundle.entities.length === 0) {
+      const events = input.document
+        ? bundle.events.filter(event => (event.documentId ?? event.document?.id) === input.document!.id)
+        : bundle.events;
+      if (bundle.entities.length === 0 || (input.document && !events.length)) {
         throw new Error(t("没有可打开的知识记录", "No knowledge records to open"));
       }
       const primary =
@@ -1184,7 +1233,7 @@ function AppShell() {
           ...primary,
           eventCount: primary.eventCount,
         },
-        events: bundle.events,
+        events,
       };
       const sameNameDetails = bundle.entities
         .filter((entity) => entity.id !== primary.id)
@@ -1202,7 +1251,7 @@ function AppShell() {
           sameNameDetails.length > 0 ? sameNameDetails : undefined,
         chemical,
         aggregateMode: true,
-        atlasTitle: input.title,
+        atlasTitle: input.document ? input.title + " · " + input.document.title : input.title,
       });
       focusGraphDrawerNode(primary.id, request.signal);
     } catch (err) {
@@ -1469,6 +1518,13 @@ function AppShell() {
           ) : null}
         </header>
 
+        {deletion ? (
+          <div role="status" className="flex items-center gap-2 border-b border-border bg-primary/10 px-4 py-2 text-sm">
+            <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
+            <span className="truncate">{deletion}</span>
+            <span className="ml-auto shrink-0">{t("请保持应用打开", "Keep the app open")}</span>
+          </div>
+        ) : null}
         {error ? (
           <div className="flex items-start gap-3 border-b border-red-200 bg-red-50 px-4 py-2 text-sm text-red-700 md:px-6">
             <span className="min-w-0 flex-1">{error}</span>
@@ -1512,6 +1568,11 @@ function AppShell() {
                 documents={visibleDocuments}
                 selectedDocumentId={selectedDocumentId}
                 selectedDocument={selectedDocument}
+                documentStats={documentStats}
+                isDocumentLoading={isDocumentLoading}
+                entityScope={assetScope}
+                onScopeChange={setAssetScope}
+                deleting={Boolean(deletion)}
                 chunks={chunks}
                 events={events}
                 entities={entities}
@@ -1540,9 +1601,7 @@ function AppShell() {
                 onArchiveOrRestoreDocument={(document) =>
                   void archiveOrRestoreDocument(document)
                 }
-                onDeleteDocument={(document) =>
-                  void permanentlyDeleteDocument(document)
-                }
+                onDeleteDocuments={items => void permanentlyDeleteDocuments(items)}
                 onSetResultView={setResultView}
                 onEnsureProjectAssetData={(view) =>
                   void ensureProjectAssetDataLoaded(projectAssetKindForView(view))
@@ -1589,8 +1648,13 @@ function AppShell() {
             ) : workspaceView === "atlas" ? (
               <Suspense fallback={<p className="p-5 text-sm text-muted-foreground" role="status">{t("正在加载产业链图谱", "Loading the supply chain atlas")}</p>}>
                 <ChainAtlasWorkspace
+                  key={atlasRevision}
                   project={selectedProject}
                   onOpenKnowledge={(input) => void openAtlasKnowledge(input)}
+                  onOpenMention={hit => {
+                    if (hit.kind === "event") void openEventDetail(hit.id);
+                    else void openChunkDetail(hit.id);
+                  }}
                 />
               </Suspense>
             ) : (
@@ -2217,7 +2281,12 @@ function ProjectDocumentsWorkspace(props: {
   onSelectDocument: (documentId: string) => void;
   onRenameDocument: (document: DocumentRecord, title: string) => Promise<void>;
   onArchiveOrRestoreDocument: (document: DocumentRecord) => void;
-  onDeleteDocument: (document: DocumentRecord) => void;
+  onDeleteDocuments: (items: DocumentRecord[]) => void;
+  documentStats: ProjectStatsRecord | null;
+  isDocumentLoading: boolean;
+  deleting: boolean;
+  entityScope: KnowledgeAssetEntityScope;
+  onScopeChange: (scope: KnowledgeAssetEntityScope) => void;
   onSetResultView: (view: ResultView) => void;
   onEnsureProjectAssetData: (view: ResultView) => void;
   onToggleArchivedDocuments: (value: boolean) => void;
@@ -2269,8 +2338,14 @@ function ProjectDocumentsWorkspace(props: {
     Set<string>
   >(() => new Set());
   const [entityTypeFilterQuery, setEntityTypeFilterQuery] = useState("");
-  const [entityScope, setEntityScope] =
-    useState<KnowledgeAssetEntityScope>("document");
+  const { entityScope, onScopeChange: setEntityScope } = props;
+  const [batchMode, setBatchMode] = useState(false);
+  const [checked, setChecked] = useState<Set<string>>(new Set());
+  const selectedForDelete = props.documents.filter(item => checked.has(item.id) && item.status !== "PROCESSING");
+  useEffect(() => {
+    setChecked(new Set());
+    setBatchMode(false);
+  }, [props.project?.id, props.showArchivedDocuments, props.deleting]);
   const [entityExportFormat, setEntityExportFormat] =
     useState<KnowledgeAssetEntityExportFormat>("csv");
   const [isEntityExporting, setIsEntityExporting] = useState(false);
@@ -2306,7 +2381,7 @@ function ProjectDocumentsWorkspace(props: {
     ) {
       props.onEnsureProjectAssetData(props.resultView);
     }
-  }, [entityScope, props.project?.id, props.resultView]);
+  }, [entityScope, props.project?.id, props.resultView, props.documents]);
 
   function startDocRailResize(event: ReactPointerEvent) {
     startPanelResize(event, {
@@ -2488,9 +2563,7 @@ function ProjectDocumentsWorkspace(props: {
   function changeEntityScope(scope: KnowledgeAssetEntityScope) {
     setEntityScope(scope);
     setResultPage(1);
-    if (scope === "project") {
-      props.onEnsureProjectAssetData(props.resultView);
-    }
+
   }
 
   async function exportFilteredEntities() {
@@ -2751,20 +2824,20 @@ function ProjectDocumentsWorkspace(props: {
               <Metric
                 label={t("文档", "Documents")}
                 value={
-                  props.projectStats?.documentCount ?? props.documents.length
+                  props.documents.filter(d => !d.archivedAt).length
                 }
               />
               <Metric
                 label={t("切片", "Chunks")}
-                value={props.projectStats?.chunkCount ?? props.chunks.length}
+                value={props.deleting ? "…" : props.projectStats?.chunkCount ?? "…"}
               />
               <Metric
                 label={t("事件", "Events")}
-                value={props.projectStats?.eventCount ?? props.events.length}
+                value={props.deleting ? "…" : props.projectStats?.eventCount ?? "…"}
               />
               <Metric
                 label={t("实体", "Entities")}
-                value={props.projectStats?.entityCount ?? props.entities.length}
+                value={props.deleting ? "…" : props.projectStats?.entityCount ?? "…"}
               />
             </div>
 
@@ -2791,6 +2864,19 @@ function ProjectDocumentsWorkspace(props: {
                 </label>
               }
             >
+              <div className="mb-2 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                <button type="button" className="font-semibold text-primary" disabled={props.deleting}
+                  onClick={() => { setChecked(new Set()); setBatchMode(!batchMode); }}>
+                  {batchMode ? t("取消多选", "Cancel") : t("多选文档", "Select multiple")}
+                </button>
+                {batchMode ? (
+                  <button type="button" disabled={!selectedForDelete.length || props.deleting}
+                    className="rounded-md bg-red-600 px-2 py-1 text-white disabled:opacity-40"
+                    onClick={() => props.onDeleteDocuments(selectedForDelete)}>
+                    {t("永久删除", "Delete forever")} ({selectedForDelete.length})
+                  </button>
+                ) : <span>{t("项目统计不含归档", "Totals exclude archived documents")}</span>}
+              </div>
               {props.documents.length === 0 ? (
                 <EmptyLine
                   text={t(
@@ -2808,8 +2894,18 @@ function ProjectDocumentsWorkspace(props: {
                         "border-primary/30 bg-primary/[0.06]",
                     )}
                   >
+                    <div className="flex items-center">
+                    {batchMode ? <input className="ml-3 h-4 w-4 shrink-0" type="checkbox"
+                      aria-label={document.title} disabled={props.deleting || document.status === "PROCESSING"}
+                      checked={checked.has(document.id)}
+                      onChange={event => {
+                        const next = new Set(checked);
+                        if (event.target.checked) next.add(document.id);
+                        else next.delete(document.id);
+                        setChecked(next);
+                      }} /> : null}
                     <button
-                      className="flex w-full items-start gap-2 px-3 py-2 text-left text-sm"
+                      className="flex min-w-0 flex-1 items-start gap-2 px-3 py-2 text-left text-sm"
                       onClick={() => props.onSelectDocument(document.id)}
                     >
                       <FileText className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
@@ -2825,7 +2921,8 @@ function ProjectDocumentsWorkspace(props: {
                         <DocumentSourceSummary document={document} compact />
                       </span>
                     </button>
-                    {document.id === props.selectedDocumentId ? (
+                    </div>
+                    {document.id === props.selectedDocumentId && !batchMode && !props.deleting && document.status !== "PROCESSING" ? (
                       <div className="flex flex-wrap gap-1 px-3 pb-2">
                         <MiniButton
                           onClick={() => setRenameTarget(document)}
@@ -2846,7 +2943,7 @@ function ProjectDocumentsWorkspace(props: {
                         </MiniButton>
                         <MiniButton
                           danger
-                          onClick={() => props.onDeleteDocument(document)}
+                          onClick={() => props.onDeleteDocuments([document])}
                         >
                           {t("永久删除", "Delete forever")}
                         </MiniButton>
@@ -2933,13 +3030,10 @@ function ProjectDocumentsWorkspace(props: {
                   </span>
                 </div>
               ) : null}
+              {props.isDocumentLoading && props.resultView !== "overview" ?
+                <p className="mb-2 text-sm text-muted-foreground" role="status">{t("正在载入明细…", "Loading details…")}</p> : null}
               {props.resultView === "overview" ? (
-                <OverviewPanel
-                  document={props.selectedDocument}
-                  chunks={props.chunks}
-                  events={props.events}
-                  entities={props.entities}
-                />
+                <OverviewPanel document={props.selectedDocument} stats={props.documentStats} />
               ) : null}
               {props.resultView === "chunks" ? (
                 <ChunksPanel
@@ -4792,9 +4886,7 @@ function UploadJobsPanel({
 
 function OverviewPanel(props: {
   document: DocumentRecord | null;
-  chunks: ChunkRecord[];
-  events: EventRecord[];
-  entities: EntityRecord[];
+  stats: ProjectStatsRecord | null;
 }) {
   const { t } = useI18n();
   if (!props.document) {
@@ -4812,6 +4904,7 @@ function OverviewPanel(props: {
     <div className="space-y-3">
       <Card>
         <CardContent className="space-y-2">
+          <div className="text-xs text-muted-foreground">{t("当前文档", "Selected document")}</div>
           <div className="text-sm font-semibold"><RichTextFragment text={props.document.title} /></div>
           <div className="text-xs text-muted-foreground">
             {t("处理状态", "Processing status")}：{props.document.parseStatus}
@@ -4824,9 +4917,9 @@ function OverviewPanel(props: {
         </CardContent>
       </Card>
       <div className="grid grid-cols-3 gap-2">
-        <Metric label={t("切片", "Chunks")} value={props.chunks.length} />
-        <Metric label={t("事件", "Events")} value={props.events.length} />
-        <Metric label={t("实体", "Entities")} value={props.entities.length} />
+        <Metric label={t("切片", "Chunks")} value={props.stats?.chunkCount ?? "…"} />
+        <Metric label={t("事件", "Events")} value={props.stats?.eventCount ?? "…"} />
+        <Metric label={t("实体", "Entities")} value={props.stats?.entityCount ?? "…"} />
       </div>
     </div>
   );
@@ -5884,7 +5977,7 @@ function McpToolCard({
 }
 
 type AtlasDesktopWindow = Window & {
-  atlasDesktop?: { copyMcpConfig: (text: string) => Promise<void> };
+  atlasDesktop?: { setWriting?: (busy: boolean) => void; copyMcpConfig: (text: string) => Promise<void> };
 };
 
 function CopyableCodeBlock({ label, value }: { label: string; value: string }) {

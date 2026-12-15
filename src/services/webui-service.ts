@@ -17,6 +17,8 @@ import {
   getEventDetail,
   getProjectGraph,
   getProjectStats,
+  searchAtlasMentions,
+  getDocumentStats,
   getSource,
   listChunksByDocument,
   listChunksByProject,
@@ -26,6 +28,7 @@ import {
   listEventsByDocument,
   listEventsByProject,
   listSources,
+  atlasTopicEvidence,
   matchChainAtlasEntities,
   getEntitiesKnowledgeBundle,
   getAtlasEntityKnowledgeBundle,
@@ -554,9 +557,16 @@ export class WebuiService {
     return listDocumentsBySource({
       sourceId,
       tenantId,
-      limit: 100,
       includeArchived: input.includeArchived ?? false
     });
+  }
+
+  async searchAtlasMentions(input: { projectId?: string; term: string }, tenantId = config.DEFAULT_TENANT_ID) {
+    return searchAtlasMentions({ ...input, tenantId });
+  }
+
+  async getDocumentStats(documentId: string, tenantId = config.DEFAULT_TENANT_ID) {
+    return getDocumentStats({ documentId, tenantId });
   }
 
   async getProjectStats(projectId: string, tenantId = config.DEFAULT_TENANT_ID) {
@@ -745,7 +755,11 @@ export class WebuiService {
     return getEventDetail({ eventId, tenantId });
   }
 
-  async matchChainAtlasEntities(input: { names: string[]; projectId?: string }, tenantId = config.DEFAULT_TENANT_ID) {
+  async atlasTopicEvidence(input: { groups: string[][]; projectId?: string }, tenantId = config.DEFAULT_TENANT_ID) {
+    return atlasTopicEvidence({ ...input, tenantId });
+  }
+
+  async matchChainAtlasEntities(input: { names: string[]; projectId?: string; compact?: boolean }, tenantId = config.DEFAULT_TENANT_ID) {
     return matchChainAtlasEntities({ ...input, tenantId });
   }
 

@@ -1,5 +1,6 @@
 {
   "source": [
+    {"under": "S-01-09", "children": [{"label": "氟化氢", "relation": "feedstock"}]},
     {
       "under": "S-01-02", "path": ["裂解原料", "乙烯 Ethylene", "环氧乙烷 EO"],
       "children": [
@@ -666,7 +667,28 @@
       "children": [
         {"label": "R-410A 混合制冷剂", "relation": "grade", "notes": ["由 R-32（二氟甲烷）与 R-125（五氟乙烷）组成。"]}
       ]
-    }
+    },
+    {"under": "S-01-01", "path": ["炼厂产品目录", "润滑油基础油"], "children": ["矿物润滑油基础油", {"label": "基础油精制工艺", "children": [{"label": "丙烷脱沥青", "relation": "process"}, {"label": "溶剂精制", "relation": "process"}, {"label": "糠醛精制", "relation": "process"}, {"label": "溶剂脱蜡", "relation": "process"}, {"label": "催化脱蜡", "relation": "process"}, {"label": "异构脱蜡", "relation": "process"}, {"label": "加氢精制", "relation": "process"}, {"label": "加氢处理", "relation": "process"}, {"label": "白土补充精制", "relation": "process"}]}]},
+    {"under": "S-01", "children": [{"label": "润滑油", "children": [{"label": "润滑油添加剂", "children": ["极压抗磨剂", "黏度指数改进剂", "抗氧剂", "清净分散剂", "抗泡剂", "降凝剂", "防锈剂"]}, {"label": "润滑油品类", "children": ["液压油", "抗燃液压油", "变压器油", "压缩机油", "工业齿轮油", "车辆齿轮油", "柴油机油", "汽油机油", "食品级润滑油", "含氟润滑油"]}]}]},
+    {"under": "S-01-01", "path": ["炼厂产品目录", "汽油系列"], "children": ["汽油", "车用汽油", "焦化汽油"]},
+    {"under": "S-01-01", "path": ["炼厂产品目录", "柴油系列"], "children": ["柴油", "车用柴油"]},
+    {"under": "S-02-01", "children": [{"label": "甲烷", "relation": "feedstock"}]},
+    {"under": "S-02", "children": [{"label": "天然气净化", "relation": "process", "children": ["原料气", "硫化氢", "硫黄回收装置", "液体硫黄", "尾气处理"]}]},
+    {"under": "S-06", "children": [{"label": "工业用水", "children": ["去离子水", "超纯水", "工艺循环冷却水"]}]},
+    {"under": "S-01-04", "children": [{"label": "聚合工艺", "children": [{"label": "本体聚合", "relation": "process"}, {"label": "悬浮聚合", "relation": "process"}, {"label": "溶液聚合", "relation": "process"}, {"label": "乳液聚合", "relation": "process"}, {"label": "配位聚合", "relation": "process"}, {"label": "自由基聚合", "relation": "process"}, {"label": "缩聚反应", "relation": "process"}]}, {"label": "聚合助剂", "children": ["相对分子质量调节剂", "分散剂", "引发剂", "齐格勒-纳塔催化剂"]}, {"label": "塑料改性", "children": [{"label": "填充改性", "relation": "process"}, {"label": "共混改性", "relation": "process"}, {"label": "增强改性", "relation": "process"}, {"label": "表面改性", "relation": "process"}, {"label": "化学改性", "relation": "process"}, "聚合物共混物", {"label": "PC/ABS合金", "relation": "grade", "literal": true}, "改性聚丙烯", "相容剂", "抗冲改性剂", "丙烯酸酯加工改性剂", "MBS抗冲改性剂"]}]},
+    {"under": "S-01-04", "path": ["聚氯乙烯"], "children": [{"label": "PVC(SG-2)", "relation": "grade", "literal": true}, {"label": "PVC(SG-3)", "relation": "grade", "literal": true}, {"label": "PVC(SG-4)", "relation": "grade", "literal": true}, {"label": "PVC(SG-5)", "relation": "grade", "literal": true}, {"label": "PVC(SG-7)", "relation": "grade", "literal": true}, "PVC-U"]},
+    {"under": "S-01-12", "path": ["增塑剂", "邻苯二甲酸酯类"], "children": ["DOP", "邻苯二甲酸二辛酯", "DBP", "DINP", "DIDP"]},
+    {"under": "S-01-12", "path": ["增塑剂"], "children": ["聚酯增塑剂", "柠檬酸三丁酯", "环氧大豆油", "耐寒增塑剂", "高分子增塑剂"]},
+    {"under": "S-01-12", "path": ["热稳定剂", "铅盐类"], "children": ["三碱式硫酸铅", "复合铅盐稳定剂"]},
+    {"under": "S-01-12", "path": ["热稳定剂"], "children": ["硬脂酸钙", "硬脂酸钡", "钙锌稳定剂", "有机锡稳定剂", "稀土热稳定剂", "硫醇甲基锡"]},
+    {"under": "S-01-12", "path": ["光稳定剂"], "children": ["受阻胺光稳定剂", "光稳定剂770", "光稳定剂783"]},
+    {"under": "S-01-12", "path": ["抗氧剂", "酚类抗氧剂"], "children": ["抗氧剂1010", "抗氧剂1076", "抗氧剂264", "抗氧剂BHT"]},
+    {"under": "S-01-12", "path": ["抗氧剂", "亚磷酸酯类"], "children": ["亚磷酸酯类抗氧剂", "抗氧剂168", "抗氧剂626"]},
+    {"under": "S-01-12", "path": ["抗氧剂", "硫醚类"], "children": ["抗氧剂DLTP", "抗氧剂DSTP"]},
+    {"under": "S-01-12", "path": ["阻燃剂"], "children": ["溴系阻燃剂", "无卤阻燃剂", "有机磷阻燃剂", "有机硅阻燃剂", "添加型阻燃剂", "反应型阻燃剂", "三氧化二锑"]},
+    {"under": "S-01-12", "path": ["发泡剂", "化学发泡剂"], "children": ["AC发泡剂", "复合发泡剂"]},
+    {"under": "S-01-12", "path": ["润滑剂"], "children": ["内润滑剂", "外润滑剂", "聚乙烯蜡"]},
+    {"under": "S-01-12", "children": [{"label": "填料", "children": ["碳酸钙", "硅灰石", "滑石粉", "水镁石", "玻璃纤维"]}]}
   ],
   "applications": [
     {
@@ -1675,6 +1697,17 @@
       "children": [
         {"label": "乙二胺四乙酸二钠", "relation": "auxiliary"}
       ]
-    }
+    },
+    {"under": "A-25-2511-09", "children": [{"label": "基础油", "children": ["润滑油基础油", "矿物润滑油基础油", {"label": "合成润滑油基础油", "children": ["聚α-烯烃", {"label": "酯类油", "children": ["双酯", "多元醇酯", "磷酸酯"]}, "聚醚", "硅油", "烷基苯"]}]}, {"label": "精制工艺", "children": [{"label": "丙烷脱沥青", "relation": "process"}, {"label": "溶剂精制", "relation": "process"}, {"label": "糠醛精制", "relation": "process"}, {"label": "溶剂脱蜡", "relation": "process"}, {"label": "催化脱蜡", "relation": "process"}, {"label": "异构脱蜡", "relation": "process"}, {"label": "加氢精制", "relation": "process"}, {"label": "加氢处理", "relation": "process"}, {"label": "白土补充精制", "relation": "process"}]}, {"label": "润滑油添加剂", "children": ["极压抗磨剂", "黏度指数改进剂", "抗氧剂", "清净分散剂", "抗泡剂", "降凝剂", "防锈剂"]}, {"label": "润滑油", "children": ["液压油", "抗燃液压油", "变压器油", "压缩机油", "工业齿轮油", "车辆齿轮油", "柴油机油", "汽油机油", "食品级润滑油", "含氟润滑油"]}]},
+    {"under": "A-26-2661-06", "children": [{"label": "增塑剂", "children": ["DOP", "邻苯二甲酸二辛酯", "聚酯增塑剂", "柠檬酸三丁酯", "环氧大豆油", "耐寒增塑剂", "高分子增塑剂"]}, {"label": "稳定剂", "children": ["三碱式硫酸铅", "硬脂酸钙", "硬脂酸钡", "钙锌稳定剂", "有机锡稳定剂", "稀土热稳定剂", "硫醇甲基锡", "光稳定剂", "受阻胺光稳定剂"]}, {"label": "阻燃剂", "children": ["溴系阻燃剂", "无卤阻燃剂", "有机磷阻燃剂", "有机硅阻燃剂", "添加型阻燃剂", "反应型阻燃剂", "三氧化二锑", "氢氧化铝", "氢氧化镁", "膨胀型阻燃剂"]}, {"label": "发泡剂", "children": ["AC发泡剂", "发泡助剂"]}, {"label": "抗氧剂", "children": ["抗氧剂1010", "抗氧剂1076", "抗氧剂168", "抗氧剂626"]}, {"label": "润滑剂", "children": ["内润滑剂", "外润滑剂", "聚乙烯蜡"]}]},
+    {"under": "C-26", "children": [{"label": "聚合工艺", "children": [{"label": "本体聚合", "relation": "process"}, {"label": "悬浮聚合", "relation": "process"}, {"label": "溶液聚合", "relation": "process"}, {"label": "乳液聚合", "relation": "process"}, {"label": "配位聚合", "relation": "process"}, {"label": "自由基聚合", "relation": "process"}, {"label": "缩聚反应", "relation": "process"}]}, {"label": "工业清洗", "relation": "process", "children": ["清洗剂", "表面活性剂", "缓蚀剂", "消泡剂", "去离子水", "锅炉清洗剂"]}]},
+    {"under": "C-29", "children": [{"label": "橡胶加工", "relation": "process", "children": [{"label": "混炼", "relation": "process"}, {"label": "硫化", "relation": "process"}, {"label": "过氧化物硫化", "relation": "process"}, {"label": "硫化体系", "children": ["硫化剂", "促进剂", "硫黄"]}, "防老剂", "炭黑", "白炭黑", "天然橡胶", "氟橡胶", "丁腈橡胶", "丁苯橡胶"]}, {"label": "塑料改性", "relation": "process", "children": [{"label": "填充改性", "relation": "process"}, {"label": "共混改性", "relation": "process"}, {"label": "增强改性", "relation": "process"}, {"label": "表面改性", "relation": "process"}, {"label": "化学改性", "relation": "process"}, "聚合物共混物", {"label": "PC/ABS合金", "relation": "grade", "literal": true}, "改性聚丙烯", "相容剂", "抗冲改性剂", "丙烯酸酯加工改性剂", "MBS抗冲改性剂"]}]},
+    {"under": "A-26-2662-02", "children": ["光刻胶", "显影液", "底部抗反射层", "去离子水", "超纯水", "化学机械抛光液", "阻挡层研磨液"]},
+    {"under": "A-39-3973-03", "children": ["去离子水"]},
+    {"under": "A-39-3973-02", "children": [{"label": "湿法刻蚀", "relation": "process"}]},
+    {"under": "A-39-3973-04", "children": [{"label": "原子层沉积", "relation": "process"}]},
+    {"under": "A-39-3982", "children": ["刚挠结合印制板", "多层印制板", "挠性印制板", "印制板基材", "半固化片", "覆铜箔层压板", "电解铜箔", "导电油墨", {"label": "层压", "relation": "process"}, {"label": "半加成法", "relation": "process"}, {"label": "加成法", "relation": "process"}]},
+    {"under": "C-33", "children": [{"label": "金属加工", "relation": "process", "children": [{"label": "金属加工液", "children": ["切削液", "乳化液"]}, "防锈剂", "缓蚀剂"]}]},
+    {"under": "A-33-3360", "children": [{"label": "工业清洗", "relation": "process", "children": ["去离子水", "表面活性剂", "缓蚀剂", "消泡剂"]}, {"label": "化学镀镍", "relation": "process", "children": ["硫酸镍", "次亚磷酸钠", "络合剂", "稳定剂"]}, "磷化膜", "光亮剂", "研磨颗粒"]}
   ]
 }

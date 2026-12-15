@@ -2,6 +2,7 @@ import { chemicalIdentityTerms } from "./chemical-identity.js";
 import source from "../data/chain-source.json" with { type: "json" };
 import applications from "../data/chain-applications.json" with { type: "json" };
 import chemicalData from "../data/chain-chemicals.json" with { type: "json" };
+import topics from "../data/chain-topics.json" with { type: "json" };
 import supplements from "../data/chain-supplements.json" with { type: "json" };
 import type { Chemical } from "./chemical-identity.js";
 
@@ -15,10 +16,14 @@ export const chainRelations: Record<string, readonly [string, string]> = {
   use: ["用途", "Use"],
   auxiliary: ["助剂", "Additive"],
   grade: ["品类", "Grade"],
+  process: ["工艺", "Process"],
+  formula: ["化学式", "Formula"],
+  ion: ["离子", "Ion"],
   historical: ["历史路线", "Historical route"]
 };
 
 interface AtlasNode {
+  literal?: boolean;
   label: string;
   code?: string;
   children?: AtlasNode[];
@@ -27,6 +32,7 @@ interface AtlasNode {
 }
 
 type SupplementalNode = string | {
+  literal?: boolean;
   label: string;
   relation?: string;
   children?: SupplementalNode[];
@@ -46,7 +52,7 @@ interface Supplement extends AtlasPath {
   children?: SupplementalNode[];
 }
 
-export interface ChainNode extends Pick<AtlasNode, "label" | "code" | "relation"> {
+export interface ChainNode extends Pick<AtlasNode, "label" | "code" | "relation" | "literal"> {
   id: string;
   children: ChainNode[];
   size: number;
@@ -107,7 +113,8 @@ function cleanLabel(label: string) {
 
 function labelParts(label: string) {
   const text = cleanLabel(label).normalize("NFKC");
-  const unqualified = text.replace(/\([^()]*\)/gu, "").trim();
+  // Preserve substituents in the middle of a chemical name, e.g. 双(2-乙基己)酯.
+  const unqualified = text.replace(/\([^()]*\)(?![\p{L}0-9])/gu, "").trim();
   const head = unqualified.split(/[→←↔]/u, 1)[0].trim();
   const withoutCas = head.replace(/\[[^\]]+\]/gu, "").trim();
   const name = withoutCas.match(/^(.*?\p{Script=Han})\s+[A-Za-z]/u)?.[1] ?? withoutCas;
@@ -115,6 +122,8 @@ function labelParts(label: string) {
 }
 
 function chemicalFor(node: AtlasNode) {
+  // Qualified grades and blends must never be split into the base resin or components.
+  if (node.literal) return undefined;
   if (node.displayName) return chemicalsByName.get(normalizeAtlasSearch(node.displayName)) ?? undefined;
 
   const { head, withoutCas, name, unqualified } = labelParts(node.label);
@@ -156,13 +165,28 @@ function entityTerms(label: string, code?: string) {
     const name = term.match(/^(.*?\p{Script=Han})\s*[A-Z][A-Z0-9]{1,8}$/u)?.[1]
       ?? term.match(/^(.*?\p{Script=Han})\s+[A-Za-z]/u)?.[1]
       ?? term;
-    add(name);
+    // Do not turn a carbon-number qualifier such as 混合C4 into a match on 混合.
+    if (!/C\d+$/iu.test(term)) add(name);
     if (code?.startsWith("A-") && /^\p{Script=Han}+(?:[-—]\p{Script=Han}+)+$/u.test(name)) {
       add(name.split(/[-—]/u).at(-1)!);
     }
   }
   add(text);
-  return [...terms].slice(0, 10);
+  // Parenthetical examples and industry cross-references are independent
+  // lookup targets. They are never aliases of the enclosing category.
+  for (const ref of label.normalize("NFKC").matchAll(/\(([^()]*)\)(?![\p{L}0-9])/gu)) {
+    for (const part of ref[1].split(/[、/;]|,\s+(?=[a-z])/iu)) {
+      const candidate = part.trim();
+      if (candidate.length < 2 || /[→←↔+]|捏合|不逐个|^经|^按|等$|^[A-Z]-\d/iu.test(candidate)) continue;
+      if (/\p{Script=Han}/u.test(candidate)) add(candidate);
+      const explicit = candidate.match(/^(.+\p{Script=Han})[A-Z]{2,8}$/u)?.[1];
+      if (explicit) add(explicit);
+    }
+  }
+  for (const ref of text.matchAll(/[A-Z]-\d{2,4}(-\d+)*([\p{Script=Han}]{2,24})/gu)) {
+    if (ref[2] !== "副产") add(ref[2]);
+  }
+  return [...terms].slice(0, 24);
 }
 
 function directoryNodes(roots: AtlasNode[]): AtlasNode[] {
@@ -171,7 +195,7 @@ function directoryNodes(roots: AtlasNode[]): AtlasNode[] {
 
 function supplementalNode(node: SupplementalNode): AtlasNode {
   if (typeof node === "string") return { label: node };
-  return { label: node.label, relation: node.relation, children: node.children?.map(supplementalNode) };
+  return { label: node.label, literal: node.literal, relation: node.relation, children: node.children?.map(supplementalNode) };
 }
 
 function hasAtlasContent(node: AtlasNode) {
@@ -239,11 +263,12 @@ function indexTree(input: { version: string; roots: AtlasNode[] }, changes: Supp
     const chemical = chemicalFor(node) ?? undefined;
     const clean = cleanLabel(node.label);
     const label = chemical?.name ?? clean;
-    const terms = chemical ? chemicalIdentityTerms(chemical) : entityTerms(clean, node.code);
+    const terms = node.literal ? [clean] : chemical ? chemicalIdentityTerms(chemical) : entityTerms(clean, node.code);
     const result: ChainNode = {
       label,
       code: node.code,
       relation: node.relation,
+      literal: node.literal,
       chemical,
       id,
       parents,
@@ -264,7 +289,19 @@ function indexTree(input: { version: string; roots: AtlasNode[] }, changes: Supp
   return { version: input.version, roots, entries };
 }
 
+// A topic is a navigation group, never an identity or a statement that
+// every event beneath it proves a use. Preserve each listed name verbatim.
+function topicGroups(track: ChainTrack): Supplement[] {
+  return topics[track].map(({ under, label, names, relation }) => ({
+    under,
+    children: [{
+      label, literal: true, relation: relation === "process" ? "process" : undefined,
+      children: names.map(name => ({ label: name, relation, literal: true })),
+    }],
+  }));
+}
+
 export const chainAtlas = {
-  source: indexTree(source, supplements.source),
-  applications: indexTree(applications, supplements.applications)
+  source: indexTree(source, [...supplements.source, ...topicGroups("source")]),
+  applications: indexTree(applications, [...supplements.applications, ...topicGroups("applications")])
 };

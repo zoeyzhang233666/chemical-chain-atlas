@@ -33,6 +33,7 @@ describe("deleteDocument repository operation", () => {
       .mockResolvedValueOnce({ rows: [{ id: "00000000-0000-0000-0000-000000000011" }] })
       .mockResolvedValueOnce({ rows: [] })
       .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({ rows: [], rowCount: 1 })
       .mockResolvedValueOnce({ rows: [] }); // commit
 
     await expect(deleteDocument({
@@ -40,7 +41,7 @@ describe("deleteDocument repository operation", () => {
       tenantId: "default"
     })).resolves.toBe(true);
 
-    expect(db.client.query).toHaveBeenCalledTimes(5);
+    expect(db.client.query).toHaveBeenCalledTimes(6);
     expect(normalizeSql(db.client.query.mock.calls[0][0])).toBe("begin");
     expect(normalizeSql(db.client.query.mock.calls[1][0])).toContain("join sources s on s.id = d.source_id");
     expect(normalizeSql(db.client.query.mock.calls[1][0])).toContain("where d.id = $1 and s.tenant_id = $2");
@@ -48,9 +49,19 @@ describe("deleteDocument repository operation", () => {
     expect(normalizeSql(db.client.query.mock.calls[2][0])).toContain("candidate_entities");
     expect(normalizeSql(db.client.query.mock.calls[2][0])).toContain("shared_entities");
     expect(normalizeSql(db.client.query.mock.calls[2][0])).toContain("ent.id not in (select entity_id from shared_entities)");
-    expect(normalizeSql(db.client.query.mock.calls[3][0])).toContain("delete from documents d using sources s");
-    expect(normalizeSql(db.client.query.mock.calls[3][0])).toContain("d.source_id = s.id and d.id = $1 and s.tenant_id = $2");
-    expect(normalizeSql(db.client.query.mock.calls[4][0])).toBe("commit");
+    expect(normalizeSql(db.client.query.mock.calls[3][0])).toBe("delete from events where document_id = $1");
+    expect(normalizeSql(db.client.query.mock.calls[4][0])).toContain("delete from documents d using sources s");
+    expect(normalizeSql(db.client.query.mock.calls[4][0])).toContain("d.source_id = s.id and d.id = $1 and s.tenant_id = $2");
+    expect(normalizeSql(db.client.query.mock.calls[5][0])).toBe("commit");
+    expect(db.client.release).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not acknowledge a delete which removed no document", async () => {
+    db.client.query.mockResolvedValue({ rows: [], rowCount: 0 })
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({ rows: [{ id: "doc" }] });
+    await expect(deleteDocument({ documentId: "doc", tenantId: "default" })).resolves.toBe(false);
+    expect(db.client.query).toHaveBeenLastCalledWith("rollback");
     expect(db.client.release).toHaveBeenCalledTimes(1);
   });
 

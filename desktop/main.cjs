@@ -40,6 +40,24 @@ ipcMain.handle('atlas:copy-mcp-config', (event, text) => {
   clipboard.writeText(text);
 });
 
+let writing = false;
+ipcMain.on('atlas:writing', (event, busy) => {
+  if (event.sender === window?.webContents && !event.senderFrame?.parent &&
+      isAppUrl(event.senderFrame.url)) writing = busy === true;
+});
+
+function allowExit() {
+  if (!writing || smokeMode || !window || window.isDestroyed()) return true;
+  const choice = dialog.showMessageBoxSync(window, {
+    type: 'warning', title: productName, message: '文档操作尚未完成',
+    detail: '现在退出会中断导入或删除。已经完成的操作会保留，未完成的部分需要重新核对。',
+    buttons: ['继续等待', '仍然退出'], defaultId: 0, cancelId: 0
+  });
+  if (choice !== 1) return false;
+  writing = false;
+  return true;
+}
+
 function rendererSession() {
   const isolatedSession = session.fromPartition('persist:sag-v1');
   isolatedSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
@@ -95,6 +113,9 @@ async function openWindow() {
     if (/^https?:\/\//i.test(url)) void shell.openExternal(url).catch(log);
     return { action: 'deny' };
   });
+  window.on('close', event => {
+    if (!shutdown && !allowExit()) event.preventDefault();
+  });
   window.on('closed', () => { window = undefined; });
   await window.loadURL(home);
 }
@@ -129,7 +150,7 @@ if (!app.requestSingleInstanceLock()) {
   app.on('before-quit', event => {
     if (exiting) return;
     event.preventDefault();
-    void exit(0);
+    if (allowExit()) void exit(0);
   });
   startup = app.whenReady().then(async () => {
     const smokePort = smokeMode ? Number(process.env.SAG_V1_SMOKE_PG_PORT) : NaN;

@@ -55,7 +55,7 @@ async function smoke(contents, origin, profile, mode) {
 
   const evaluate = (fn, ...args) => contents.executeJavaScript(
     `(${fn})(${args.map(arg => JSON.stringify(arg)).join(',')})`
-  );
+  ).catch(err => { console.error('Failed renderer check',String(fn).slice(0,250)); throw err; });
   const api = (url, options = null, status = 200) => evaluate(async (url, options, status) => {
     const response = await fetch(url, { ...options, signal: AbortSignal.timeout(20000) });
     if (response.status !== status) throw new Error(`${url}: ${response.status} ${await response.text()}`);
@@ -255,9 +255,52 @@ async function smoke(contents, origin, profile, mode) {
     await until(() => evaluate(title => !document.querySelector('dialog[open]') &&
       document.querySelector('.chem-assets-rail')?.textContent.includes(title), imported[0].title),
     'The updated title was not shown in the knowledge assets');
+    assert.equal(await evaluate(()=>Boolean(document.querySelector('main table tfoot, .platform-ledger') ||
+      /中台入库管理|SAG 数据库规模|Platform ledger|SAG database size/.test(document.querySelector('main').textContent))),false);
+    await api('/api/library/inventory',null,404);
+    await api('/api/projects/'+project.id+'/platform',null,404);
+    const before = (await api('/api/projects/' + project.id + '/stats')).stats;
+    const testNames = ['删除验证甲', '删除验证乙'];
+    const check = await api('/api/documents/import-structured', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sourceId: project.id, format: 'json', fileName: 'cleanup.json',
+        content: JSON.stringify({ documents: testNames.map(title => ({
+          title, chunks: [{ key: '1', heading: title, content: title + '检索用语', event: {
+            title, category: '验证', entities: [{ type: '产品', name: '乙烯' }, { type: '验证', name: title }]
+          } }]
+        })) }) })
+    }, 201);
+    assert.equal(check.documentCount, 2);
+    const mentions = (await api('/api/chain-atlas/mentions', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ projectId: project.id, term: '检索用语' }) })).hits;
+    assert.ok(mentions.some(hit => hit.kind === 'chunk'));
+    await api('/api/documents/' + check.documentIds[0] + '/archive', {method: 'POST'});
+    const active = (await api('/api/projects/' + project.id + '/stats')).stats;
+    assert.equal(active.entityCount, before.entityCount + 1);
+    await evaluate(() => document.querySelector('.chem-assets-rail label input[type=checkbox]').click());
+    await until(() => evaluate(names => names.every(name => document.querySelector('.chem-assets-rail').textContent.includes(name)), testNames),
+      'Archived fixture was missing');
+    await evaluate(() => [...document.querySelectorAll('.chem-assets-rail button')]
+      .find(b => /多选文档|Select multiple/.test(b.textContent)).click());
+    await until(() => evaluate(names => names.every(name => document.querySelector('input[aria-label="' + name + '"]')), testNames), 'Missing multi-select checkboxes');
+    for (const name of testNames) await evaluate(n => document.querySelector('input[aria-label="' + n + '"]').click(), name);
+    await evaluate(() => {
+      const confirm = window.confirm;
+      try {
+        window.confirm = text => text.includes('删除验证甲') && text.includes('删除验证乙');
+        [...document.querySelectorAll('.chem-assets-rail button')].find(b => /永久删除|Delete forever/.test(b.textContent)).click();
+      } finally { window.confirm = confirm; }
+    });
+    await until(() => evaluate(names => names.every(name => !document.querySelector('.chem-assets-rail').textContent.includes(name)), testNames),
+      'Batch deletion did not finish');
+    assert.deepEqual((await api('/api/projects/' + project.id + '/stats')).stats, before);
+    console.log('Removed panels, archive, text mentions, shared entities and UI batch deletion passed.');
+
   }
 
   const { documents } = await api(`/api/projects/${project.id}/documents`);
+  const withArchived = (await api(`/api/projects/${project.id}/documents?includeArchived=true`)).documents;
+  assert.ok(!withArchived.some(d => ['删除验证甲', '删除验证乙'].includes(d.title)), 'Deleted test records returned');
   assert.equal(imported.length, fixtures.length);
   for (const doc of imported) {
     assert.ok(documents.some(item => item.id === doc.id && item.title === doc.title), 'Imported document missing: ' + doc.title);
@@ -267,7 +310,7 @@ async function smoke(contents, origin, profile, mode) {
   assert.ok(graph.entities.some(item => item.name === entity), 'Imported entity missing from graph');
   assert.ok(graph.edges.length, 'Imported relationships missing from graph');
 
-  if (mode !== 'read') {
+  if (mode !== 'read' && !documents.some(doc => doc.title === '检索范围回归')) {
     const asphaltFixture = {
       documents: [{ title: '检索范围回归', chunks: [
         { key: '1', heading: '铺路材料', content: '道路材料有独立实体记录。', event: {
@@ -560,10 +603,28 @@ async function smoke(contents, origin, profile, mode) {
     if (!tab) throw new Error('Missing chain atlas tab');
     tab.click();
   });
+  const checkPill = async () => {
+    await until(() => evaluate(() => Boolean(document.querySelector('.chain-atlas-tree .chain-atlas-subtopics'))),
+      'Missing subtopic pill');
+    const title = await evaluate(() => {
+      const b=document.querySelector('.chain-atlas-tree .chain-atlas-subtopics');
+      const style=getComputedStyle(b);
+      if(style.cursor!=='pointer'||parseInt(style.borderRadius)<20||!Number(b.querySelector('.atlas-topic-count')?.textContent)) throw Error('Missing pill style or count');
+      const title=b.closest('.chain-atlas-row').querySelector('.chain-atlas-node-label').textContent;
+      b.click();
+      return title;
+    });
+    await until(()=>evaluate(title=>document.querySelector('dialog.atlas-references[open] h2')?.textContent===title,title),'Subtopic dialog did not open');
+    await until(()=>evaluate(()=>Boolean(document.querySelector('dialog.atlas-references[open] .atlas-topic-card .atlas-evidence'))),
+      'Packaged topic evidence was not available');
+    await evaluate(()=>document.querySelector('dialog.atlas-references[open] button').click());
+    await until(()=>evaluate(()=>!document.querySelector('dialog.atlas-references[open]')),'Could not close subtopics');
+  };
   await until(() => evaluate(() => {
     const heading = document.querySelector('.chain-atlas-index-heading')?.textContent ?? '';
     return /一次原料|Primary materials/.test(heading);
   }), 'Source tree did not open');
+  await checkPill();
   assert.equal(await evaluate(() => document.querySelectorAll('.chain-atlas-tree [aria-expanded="true"]').length), 0,
     'Source tree should start with every branch collapsed');
   await evaluate(() => {
@@ -598,6 +659,8 @@ async function smoke(contents, origin, profile, mode) {
       index?.textContent.includes('制造业') &&
       !index.textContent.includes('原油及石油产品');
   }), 'Applications tree did not switch independently');
+  await checkPill();
+  console.log('Subtopic buttons open on both tracks.');
   assert.equal(await evaluate(() => document.querySelectorAll('.chain-atlas-tree [aria-expanded="true"]').length), 0,
     'Applications tree should start with every branch collapsed');
   const expandTree = await atlasText('全部展开', 'Expand all');
@@ -627,7 +690,7 @@ async function smoke(contents, origin, profile, mode) {
     return true;
   }), 'Could not locate a new unmatched application branch');
   await until(() => evaluate(() => {
-    const row = document.querySelector('.chain-atlas-row[data-focused="true"]');
+    const row = document.querySelector('.chain-atlas-tree .chain-atlas-row[data-focused="true"]');
     const primary = row?.querySelector('.chain-atlas-row-main');
     if (!primary || row.querySelector('.chain-atlas-match')) return false;
     primary.click();
@@ -685,6 +748,21 @@ async function smoke(contents, origin, profile, mode) {
   assert.ok(gasBundle.entities.some(record => record.type === '终端行业'),
     'Original types must be retained inside the knowledge bundle');
   assert.equal(new Set(gasBundle.events.map(record => record.id)).size, gasBundle.events.length);
+  const gasIds = gasBundle.entities.map(record => record.id);
+  const compact = await api('/api/chain-atlas/entity-matches', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ names: ['天然气', ...Array.from({ length: 399 }, (_, i) => 'unused-' + i)], compact: true, projectId: project.id })
+  });
+  assert.ok(compact.matches.length > 0 && compact.matches.every(m => gasIds.includes(m.id) && m.term === '天然气'));
+  assert.ok(compact.matches.every(m => !('description' in m) && !('sourceName' in m)));
+  console.log('Compact atlas lookup passed.');
+  const stats = await api('/api/chain-atlas/topic-evidence', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ groups: [[...gasIds, ...gasIds]], projectId: project.id })
+  });
+  assert.equal(stats.counts.reduce((total, r) => total + r.events, 0), gasBundle.events.length);
+  assert.equal(stats.documents.length, new Set(gasBundle.events.map(e => e.documentId)).size);
+  console.log('Packaged evidence counts and document deduplication passed.');
   await evaluate(() => document.querySelector('[aria-label="查看知识 天然气"], [aria-label="View knowledge 天然气"]')?.click());
   await until(() => evaluate(() => document.querySelector('[data-sag-detail-drawer] h2')?.textContent.trim() === '天然气'),
     'Natural gas material roles did not open their aggregated knowledge drawer');
@@ -702,10 +780,12 @@ async function smoke(contents, origin, profile, mode) {
     return true;
   }), 'Atlas search result did not locate the node in its branch');
   await until(() => evaluate(() => {
-    const row = document.querySelector('.chain-atlas-row[data-focused="true"]');
+    const row = document.querySelector('.chain-atlas-tree .chain-atlas-row[data-focused="true"]');
     const primary = row?.querySelector('.chain-atlas-row-main');
     if (!primary || !row.querySelector('.chain-atlas-match')) return false;
-    primary.querySelector('.chain-atlas-branch-count').click();
+    const branchCount=primary.querySelector('.chain-atlas-branch-count');
+    if (!branchCount) return false;
+    branchCount.click();
     return true;
   }), 'A matching entity blocked expansion from the rest of the row');
   assert.equal(await evaluate(() => !!document.querySelector('[data-sag-detail-drawer]')), false,

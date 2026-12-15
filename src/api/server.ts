@@ -401,8 +401,27 @@ export function buildHttpServer() {
     };
   });
 
+
+  app.post("/api/chain-atlas/mentions", async request => {
+    const input = z.object({ term: z.string().trim().min(2).max(120), projectId: z.guid().optional() }).parse(request.body);
+    return webuiService.searchAtlasMentions(input);
+  });
+
+  app.post("/api/chain-atlas/topic-evidence", async request => {
+    const input = z.object({
+      groups: z.array(z.array(z.guid()).max(12000)).min(1).max(1200)
+        .refine(groups => groups.reduce((n, group) => n + group.length, 0) <= 12000),
+      projectId: z.guid().optional()
+    }).parse(request.body);
+    return webuiService.atlasTopicEvidence(input);
+  });
+
+  const entityMatchesSchema = chainAtlasMatchSchema.extend({
+    names: z.array(z.string().trim().min(1).max(120)).min(1).max(400),
+    compact: z.boolean().optional()
+  });
   app.post("/api/chain-atlas/entity-matches", async request => {
-    const input = chainAtlasMatchSchema.parse(request.body);
+    const input = entityMatchesSchema.parse(request.body);
     return { matches: await webuiService.matchChainAtlasEntities(input) };
   });
 
@@ -649,6 +668,12 @@ export function buildHttpServer() {
       });
     }
     return webuiService.deleteDocument(params.documentId);
+  });
+
+  app.get("/api/documents/:documentId/stats", async (request) => {
+    const { documentId } = request.params as { documentId: string };
+    z.guid().parse(documentId);
+    return { stats: await webuiService.getDocumentStats(documentId) };
   });
 
   app.get("/api/documents/:documentId/chunks", async (request) => {

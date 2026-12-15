@@ -1,4 +1,5 @@
 import type {
+  AtlasMention,
   ChainAtlasEntityMatch,
   ChunkRecord,
   DocumentRecord,
@@ -95,6 +96,12 @@ export const api = {
     return request<{ documents: DocumentRecord[] }>(`/api/projects/${projectId}/documents${query}`);
   },
 
+  async searchAtlasMentions(term: string, projectId: string | undefined, signal: AbortSignal) {
+    return request<{ hits: AtlasMention[]; hasMore: boolean }>("/api/chain-atlas/mentions", {
+      method: "POST", body: JSON.stringify({ term, projectId }), signal,
+    });
+  },
+
   async getProjectStats(projectId: string) {
     return request<{ stats: ProjectStatsRecord }>(`/api/projects/${projectId}/stats`);
   },
@@ -125,10 +132,19 @@ export const api = {
     );
   },
 
+  async atlasTopicEvidence(groups: string[][], projectId?: string, signal?: AbortSignal) {
+    return request<{
+      documents: { id: string; title: string; project: string }[];
+      counts: { topic: number; documentId: string; events: number }[];
+    }>("/api/chain-atlas/topic-evidence", {
+      method: "POST", body: JSON.stringify({ groups, projectId }), signal
+    });
+  },
+
   async matchChainAtlasEntities(names: string[], projectId?: string, signal?: AbortSignal) {
     return request<{ matches: ChainAtlasEntityMatch[] }>("/api/chain-atlas/entity-matches", {
       method: "POST",
-      body: JSON.stringify({ names, projectId }),
+      body: JSON.stringify({ names, projectId, compact: true }),
       signal
     });
   },
@@ -223,20 +239,24 @@ export const api = {
   },
 
 
+  async getDocumentStats(documentId: string, signal?: AbortSignal) {
+    return request<{ stats: ProjectStatsRecord }>(`/api/documents/${documentId}/stats`, { signal });
+  },
+
   async getDocument(documentId: string) {
     return request<{ document: DocumentRecord }>(`/api/documents/${documentId}`);
   },
 
-  async listChunks(documentId: string) {
-    return request<{ chunks: ChunkRecord[] }>(`/api/documents/${documentId}/chunks`);
+  async listChunks(documentId: string, signal?: AbortSignal) {
+    return request<{ chunks: ChunkRecord[] }>(`/api/documents/${documentId}/chunks`, { signal });
   },
 
-  async listEvents(documentId: string) {
-    return request<{ events: EventRecord[] }>(`/api/documents/${documentId}/events`);
+  async listEvents(documentId: string, signal?: AbortSignal) {
+    return request<{ events: EventRecord[] }>(`/api/documents/${documentId}/events`, { signal });
   },
 
-  async listEntities(documentId: string) {
-    return request<{ entities: EntityRecord[] }>(`/api/documents/${documentId}/entities`);
+  async listEntities(documentId: string, signal?: AbortSignal) {
+    return request<{ entities: EntityRecord[] }>(`/api/documents/${documentId}/entities`, { signal });
   },
 
   async getChunkAssets(chunkIds: string[]) {
@@ -319,7 +339,7 @@ export const api = {
     return request<EntityDetailRecord>(`/api/entities/${entityId}${eventLimit ? `?eventLimit=${eventLimit}` : ""}`, { signal });
   },
 
-  async getEntitiesKnowledgeBundle(entityIds: string[]) {
+  async getEntitiesKnowledgeBundle(entityIds: string[], signal?: AbortSignal) {
     return request<{
       entities: Array<
         EntityRecord & {
@@ -331,7 +351,7 @@ export const api = {
       events: EventRecord[];
     }>("/api/entities/knowledge-bundle", {
       method: "POST",
-      body: JSON.stringify({ entityIds }),
+      body: JSON.stringify({ entityIds }), signal,
     });
   },
 

@@ -93,15 +93,15 @@ export interface EventDetailRecord {
   };
 }
 
+export type AtlasMention = {
+  id: string; kind: "event" | "chunk"; title: string; snippet: string; project: string; document: string;
+};
+
 export interface ChainAtlasEntityMatch {
-  groupKey?: string;
   term: string;
   id: string;
   name: string;
   type: string;
-  description?: string | null;
-  sourceId: string;
-  sourceName: string;
 }
 
 export interface EntityDetailRecord {
