@@ -48,6 +48,7 @@ export interface ChunkRecord {
 }
 
 export interface EventRecord {
+  keywords?: string[];
   id: string;
   sourceId: string;
   documentId?: string | null;
@@ -84,6 +85,7 @@ export interface EventDetailRecord {
   document?: DocumentRecord | null;
   source?: SourceRecord | null;
   chunk?: {
+    rawContent?: string;
     chunkId: string;
     sourceId?: string;
     documentId?: string | null;
@@ -93,7 +95,15 @@ export interface EventDetailRecord {
   };
 }
 
+export type MentionScope = {
+  term: string;
+  projectId?: string;
+  document?: { id: string; title: string };
+  names?: string[];
+};
+
 export type AtlasMention = {
+  field: MatchField;
   id: string; kind: "event" | "chunk"; title: string; snippet: string; project: string; document: string;
 };
 
@@ -164,7 +174,10 @@ export interface ProjectGraphEntityRecord {
   eventCount: number;
 }
 
+export type MatchField = "direct" | "selectedChunk" | "title" | "entity" | "keywords" | "summary" | "content" | "heading" | "chunk" | "raw";
+
 export interface ProjectGraphEventRecord {
+  matchField?: MatchField;
   id: string;
   sourceId: string;
   documentId?: string | null;
@@ -201,6 +214,8 @@ export interface ProjectGraphRecord {
 export type ProjectGraphSuggestionKind = "chunk" | "entity" | "event";
 
 export interface ProjectGraphSuggestionRecord {
+  matchField?: MatchField;
+  snippet?: string;
   id: string;
   kind: ProjectGraphSuggestionKind;
   label: string;

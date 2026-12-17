@@ -113,7 +113,10 @@ export interface ProjectGraphEntityRecord {
   eventCount: number;
 }
 
+export type MatchField = "direct" | "selectedChunk" | "title" | "entity" | "keywords" | "summary" | "content" | "heading" | "chunk" | "raw";
+
 export interface ProjectGraphEventRecord {
+  matchField?: MatchField;
   id: string;
   sourceId: string;
   documentId?: string | null;
@@ -150,6 +153,8 @@ export interface ProjectGraphRecord {
 export type ProjectGraphSuggestionKind = "chunk" | "entity" | "event";
 
 export interface ProjectGraphSuggestionRecord {
+  matchField?: MatchField;
+  snippet?: string;
   id: string;
   kind: ProjectGraphSuggestionKind;
   label: string;
@@ -242,6 +247,7 @@ export interface EmbeddingPreview {
 }
 
 export interface EventRecord {
+  keywords?: string[];
   id: string;
   sourceId: string;
   documentId?: string | null;
@@ -312,6 +318,7 @@ export interface EventDetailRecord {
   document?: DocumentRecord | null;
   source?: SourceRecord | null;
   chunk?: {
+    rawContent?: string;
     chunkId: string;
     sourceId?: string;
     documentId?: string | null;

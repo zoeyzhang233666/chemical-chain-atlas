@@ -1,3 +1,4 @@
+import { matchFields, textSearch, type MentionQuery } from "./text-search.js";
 import { randomUUID } from "node:crypto";
 import type pg from "pg";
 import { pool } from "./pool.js";
@@ -64,6 +65,7 @@ function eventFromRow(row: Record<string, unknown>): EventRecord {
     chunkId: row.chunk_id == null ? null : String(row.chunk_id),
     title: String(row.title),
     summary: String(row.summary ?? ""),
+    keywords: Array.isArray(row.keywords) ? row.keywords.map(String) : undefined,
     content: String(row.content ?? ""),
     category,
     rank: Number(row.rank ?? 0),
@@ -643,177 +645,87 @@ export async function searchProjectGraphSuggestions(input: {
   tenantId: string;
   query: string;
   limit?: number;
-  includeContent?: boolean;
 }): Promise<ProjectGraphSuggestionRecord[]> {
-  const query = input.query.normalize("NFKC").trim();
-  if (!query) {
-    return [];
-  }
+  const term = input.query.trim();
+  if (!term) return [];
   const limit = Math.min(20, Math.max(1, Math.floor(input.limit ?? 10)));
-  const candidateLimit = Math.max(18, limit * 3);
-  const result = await pool.query(
-    `
-      with q as (
-        select
-          websearch_to_tsquery('simple', $3) as tsq,
-          lower($3) as raw_query
-      ),
-      entity_candidates as (
-        select
-          ent.id,
-          ent.name,
-          ent.normalized_name,
-          greatest(
-            case when ent.normalized_name = q.raw_query then 1000 else 0 end,
-            case when starts_with(ent.normalized_name, q.raw_query) then 900 else 0 end,
-            case when strpos(lower(ent.name), q.raw_query) > 0 or strpos(ent.normalized_name, q.raw_query) > 0 then 800 else 0 end,
-            coalesce(ts_rank_cd(ent.search_text, q.tsq) * 300, 0),
-            similarity(ent.normalized_name, q.raw_query) * 500
-          ) + 20 as score
-        from entities ent
-        cross join q
-        where ent.source_id = $1
-          and (
-            strpos(lower(ent.name), q.raw_query) > 0
-            or strpos(ent.normalized_name, q.raw_query) > 0
-          )
-      ),
-      entity_matches as (
-        select
-          (array_agg(ec.id order by ec.score desc, ec.name, ec.id))[1] as id,
-          'entity'::text as kind,
-          (array_agg(ec.name order by ec.score desc, length(ec.name) desc, ec.name, ec.id))[1] as label,
-          max(ec.score) as score,
-          count(distinct ee.event_id)::int as weight,
-          array_agg(distinct ec.id order by ec.id)::uuid[] as entity_ids,
-          count(distinct ee.event_id)::int as related_event_count,
-          count(distinct ec.id)::int as entity_count,
-          ec.normalized_name as normalized_entity_name
-        from entity_candidates ec
-        join event_entities ee on ee.entity_id = ec.id
-        join events e on e.id = ee.event_id
-        join documents d on d.id = e.document_id
-        join sources s on s.id = e.source_id
-        where e.source_id = $1
-          and s.tenant_id = $2
-          and s.archived_at is null
-          and d.archived_at is null
-          and e.deleted_at is null
-        group by ec.normalized_name
-        order by score desc, weight desc, label
-        limit $4
-      ),
-      event_matches as (
-        select
-          e.id,
-          'event'::text as kind,
-          e.title as label,
-          greatest(
-            case when lower(e.title) = q.raw_query then 960 else 0 end,
-            case when starts_with(lower(e.title), q.raw_query) then 860 else 0 end,
-            case when strpos(lower(e.title), q.raw_query) > 0 then 760 else 0 end,
-            coalesce(ts_rank_cd(e.search_text, q.tsq) * 280, 0),
-            similarity(lower(e.title), q.raw_query) * 420
-          ) as score,
-          count(distinct ee.entity_id)::int as weight,
-          null::uuid[] as entity_ids,
-          null::int as related_event_count,
-          null::int as entity_count,
-          null::text as normalized_entity_name
-        from events e
-        join documents d on d.id = e.document_id
-        join sources s on s.id = e.source_id
-        left join event_entities ee on ee.event_id = e.id
-        cross join q
-        where e.source_id = $1
-          and s.tenant_id = $2
-          and s.archived_at is null
-          and d.archived_at is null
-          and e.deleted_at is null
-          and strpos(lower(e.title), q.raw_query) > 0
-        group by e.id, q.raw_query, q.tsq
-        order by score desc, weight desc, e.rank, e.title
-        limit $4
-      ),
-      chunk_matches as (
-        select
-          c.id,
-          'chunk'::text as kind,
-          coalesce(
-            nullif(btrim(c.heading), ''),
-            left(regexp_replace(c.content, E'\\s+', ' ', 'g'), 80)
-          ) as label,
-          greatest(
-            case when lower(coalesce(c.heading, '')) = q.raw_query then 920 else 0 end,
-            case when starts_with(lower(coalesce(c.heading, '')), q.raw_query) then 820 else 0 end,
-            case when strpos(lower(coalesce(c.heading, '')), q.raw_query) > 0 then 720 else 0 end,
-            case when $6::boolean and strpos(lower(c.content), q.raw_query) > 0 then 350 else 0 end,
-            coalesce(ts_rank_cd(c.search_text, q.tsq) * 260, 0),
-            similarity(lower(coalesce(c.heading, '')), q.raw_query) * 380
-          ) as score,
-          count(distinct e.id)::int as weight,
-          null::uuid[] as entity_ids,
-          null::int as related_event_count,
-          null::int as entity_count,
-          null::text as normalized_entity_name
-        from source_chunks c
-        join sources s on s.id = c.source_id
-        left join documents d on d.id = c.document_id
-        left join events e on e.chunk_id = c.id and e.deleted_at is null
-        cross join q
-        where c.source_id = $1
-          and s.tenant_id = $2
-          and s.archived_at is null
-          and (d.id is null or d.archived_at is null)
-          and (strpos(lower(coalesce(c.heading, '')), q.raw_query) > 0
-            or ($6::boolean and strpos(lower(c.content), q.raw_query) > 0))
-        group by c.id, q.raw_query, q.tsq
-        order by score desc, weight desc, c.rank, label
-        limit $4
+  const text = textSearch(term, "$3");
+  const params = [input.sourceId, input.tenantId, term, limit];
+
+  // Probe links only for matched names, and count distinct events across roles.
+  const entities = pool.query(`
+    with candidates as (
+      select ent.id, ent.name, ent.normalized_name,
+        case when ent.normalized_name = lower($3) then 1020
+             when starts_with(ent.normalized_name, lower($3)) then 920 else 820 end as score
+      from entities ent where ent.source_id = $1
+        and (${text.has("ent.name")} or ${text.has("ent.normalized_name")})
+    )
+    select (array_agg(ec.id order by ec.score desc, ec.name, ec.id))[1] as id,
+      (array_agg(ec.name order by ec.score desc, ec.name, ec.id))[1] as label,
+      max(ec.score) as score, count(distinct active.event_id)::int as weight,
+      array_agg(distinct ec.id order by ec.id) as ids, ec.normalized_name
+    from candidates ec
+    cross join lateral (
+      select e.id as event_id
+      from event_entities ee join events e on e.id = ee.event_id
+      join documents d on d.id = e.document_id and d.source_id = e.source_id
+      join sources s on s.id = e.source_id
+      where ee.entity_id = ec.id and e.source_id = $1 and s.tenant_id = $2
+        and s.archived_at is null and d.archived_at is null and e.deleted_at is null
+      offset 0
+    ) active
+    group by ec.normalized_name
+    order by score desc, weight desc, label, id
+    limit $4
+  `, params).then(({ rows }) => rows.map((r): ProjectGraphSuggestionRecord => ({
+    kind: "entity", id: r.id, label: r.label, score: r.score, weight: r.weight,
+    entityIds: r.ids, entityCount: r.ids.length, normalizedEntityName: r.normalized_name,
+    relatedEventCount: r.weight
+  })));
+
+  const suggest = async (kind: "event" | "chunk") => {
+    const event = kind === "event";
+    const table = event ? "events e" : "source_chunks c";
+    const alias = event ? "e" : "c";
+    const title = event ? "e.title" : "c.heading";
+    const { rows } = await pool.query(`
+      with best as (
+        select id, field, score from (
+          select ${alias}.id, ${alias}.rank, ${text.rank(kind)} as field,
+            case when lower(${title}) = lower($3) then ${event ? 960 : 920}
+                 when starts_with(lower(${title}), lower($3)) then ${event ? 860 : 820}
+                 when ${text.has(title)} then ${event ? 760 : 720}
+                 else ${event ? 580 : 350} end as score
+          from ${table}
+          join sources s on s.id = ${alias}.source_id and s.tenant_id = $2 and s.archived_at is null
+          join documents d on d.id = ${alias}.document_id and d.source_id = s.id and d.archived_at is null
+          where ${alias}.source_id = $1 ${event ? "and e.deleted_at is null" : ""}
+          offset 0
+        ) r where field is not null
+        order by score desc, field, rank, id limit $4
       )
-      select
-        id,
-        kind,
-        label,
-        score,
-        weight,
-        entity_ids,
-        related_event_count,
-        entity_count,
-        normalized_entity_name
-      from (
-        select * from entity_matches
-        union all
-        select * from event_matches
-        union all
-        select * from chunk_matches
-      ) matches
-      where score > 0
-      order by score desc, weight desc, label
-      limit $5
-    `,
-    [input.sourceId, input.tenantId, query, candidateLimit, limit, input.includeContent ?? false]
-  );
-  return result.rows.map((row) => ({
-    id: String(row.id),
-    kind: String(row.kind) as ProjectGraphSuggestionRecord["kind"],
-    label: String(row.label),
-    score: Number(row.score ?? 0),
-    weight: Number(row.weight ?? 0),
-    entityIds: Array.isArray(row.entity_ids)
-      ? row.entity_ids.map(String)
-      : undefined,
-    entityCount:
-      row.entity_count == null ? undefined : Number(row.entity_count),
-    relatedEventCount:
-      row.related_event_count == null
-        ? undefined
-        : Number(row.related_event_count),
-    normalizedEntityName:
-      row.normalized_entity_name == null
-        ? undefined
-        : String(row.normalized_entity_name)
-  }));
+      select best.*, ${event ? "e.title" : "coalesce(nullif(c.heading, ''), left(c.content, 80))"} as label,
+        ${text.excerpt(kind, "best.field")} as snippet,
+        ${event ? "(select count(*) from event_entities ee where ee.event_id = e.id)"
+          : "(select count(*) from events e where e.source_id = $1 and e.chunk_id = c.id and e.deleted_at is null)"}::int as weight
+      from best join ${table} on ${alias}.id = best.id
+      order by score desc, field, weight desc, best.id
+    `, params);
+    return rows.map((r): ProjectGraphSuggestionRecord => ({
+      kind, id: r.id, label: r.label, score: r.score, weight: r.weight,
+      matchField: matchFields[r.field], snippet: r.snippet
+    }));
+  };
+
+  // Keep a sample of each kind even when many entity names match.
+  const groups = await Promise.all([entities, suggest("event"), suggest("chunk")]);
+  const byScore = (a: ProjectGraphSuggestionRecord, b: ProjectGraphSuggestionRecord) =>
+    b.score - a.score || b.weight - a.weight;
+  const reserve = Math.min(2, Math.floor(limit / 3));
+  const kept = groups.flatMap(rows => rows.slice(0, reserve));
+  const rest = groups.flatMap(rows => rows.slice(reserve)).sort(byScore);
+  return [...kept, ...rest.slice(0, limit - kept.length)].sort(byScore);
 }
 
 export async function getEventIdsByEntityIds(input: {
@@ -1087,7 +999,7 @@ export async function getEventDetail(input: {
   const eventResult = await pool.query(
     `
       select
-        e.id, e.source_id, e.document_id, e.chunk_id, e.title, e.summary, e.content, e.category, e.rank,
+        e.id, e.source_id, e.document_id, e.chunk_id, e.title, e.summary, e.content, e.keywords, e.category, e.rank,
         e.title_embedding::text as title_embedding_preview,
         e.content_embedding::text as content_embedding_preview,
         d.id as document_id_for_detail,
@@ -1140,7 +1052,7 @@ export async function getEventDetail(input: {
   const relatedChunk = event.chunkId
     ? pool.query(
         `
-          select c.id, c.source_id, c.document_id, c.heading, c.content, c.rank
+          select c.id, c.source_id, c.document_id, c.heading, c.content, c.raw_content, c.rank
           from source_chunks c
           join sources s on s.id = c.source_id
           left join documents d on d.id = c.document_id
@@ -1194,6 +1106,7 @@ export async function getEventDetail(input: {
           documentId: chunkResult.rows[0].document_id == null ? null : String(chunkResult.rows[0].document_id),
           heading: chunkResult.rows[0].heading == null ? undefined : String(chunkResult.rows[0].heading),
           content: String(chunkResult.rows[0].content),
+          rawContent: chunkResult.rows[0].raw_content ?? undefined,
           rank: Number(chunkResult.rows[0].rank ?? 0)
         }
       : undefined
@@ -1390,43 +1303,59 @@ export async function getProjectStats(input: { sourceId: string; tenantId: strin
   return countAssets(input.sourceId, null, input.tenantId);
 }
 
-// Deliberately separate from identity matching. A mention is only a citation.
-export async function searchAtlasMentions(input: { tenantId: string; projectId?: string; term: string }) {
-  // Fetch one extra per section to detect truncation without a full count.
+// Only rank IDs during the scan. Read titles and excerpts for the selected page.
+// Event and chunk counts are independent, so neither can crowd out the other.
+export async function searchAtlasMentions(input: MentionQuery & { tenantId: string }) {
   const pageSize = 20;
-  // Do not treat an acronym embedded in a longer alphanumeric token as a mention.
-  const matches = (body: string) => /^[a-z0-9]+$/i.test(input.term)
-    ? `${body} ~* ('(^|[^a-z0-9])' || $3 || '([^a-z0-9]|$)')`
-    : /[a-z]/i.test(input.term) ? `strpos(lower(${body}),lower($3)) > 0` : `strpos(${body},$3) > 0`;
-  const result = await pool.query<{
-    id: string; kind: "event" | "chunk"; title: string; snippet: string; project: string; document: string
-  }>(`
-    with docs as materialized (
-      select d.id, d.title as document, s.name as project
-      from sources s join documents d on d.source_id=s.id
-      where s.tenant_id=$1 and ($2::uuid is null or s.id=$2)
-        and s.archived_at is null and d.archived_at is null
-    ), hits as (
-      (select e.id, 'event' as kind, e.title, d.project, d.document,
-         concat_ws(' ', e.title, e.summary, e.content) as body,
-         case when strpos(lower(e.title),lower($3)) > 0 then 0 else 1 end as priority
-       from docs d join events e on e.document_id=d.id
-       where e.deleted_at is null and ${matches("concat_ws(' ', e.title,e.summary,e.content)")}
-       order by priority, e.id limit $4)
-      union all
-      (select c.id, 'chunk', coalesce(c.heading,''), d.project, d.document,
-         concat_ws(' ', c.heading, c.content), 2
-       from docs d join source_chunks c on c.document_id=d.id
-       where ${matches("concat_ws(' ',c.heading,c.content)")}
-       order by c.id limit $4)
-    )
-    select id,kind,title,project,document,
-      substring(body from greatest(1,strpos(lower(body),lower($3))-46) for 160) as snippet
-    from hits order by priority, id
-  `, [input.tenantId, input.projectId ?? null, input.term, pageSize + 1]);
-  const counts = { event: 0, chunk: 0 };
-  const hits = result.rows.filter(hit => ++counts[hit.kind] <= pageSize);
-  return { hits, hasMore: hits.length < result.rows.length };
+  const page = input.page ?? 1;
+  const search = textSearch(input.term, "$3");
+  const readPage = async (kind: "event" | "chunk") => {
+    const event = kind === "event";
+    const table = event ? "events e" : "source_chunks c";
+    const alias = event ? "e" : "c";
+    const { rows } = await pool.query<{
+      total: number; id: string | null; title: string; snippet: string; project: string; document: string; score: number;
+    }>(`
+      with matches as materialized (
+        select * from (
+          select ${alias}.id, ${search.rank(kind)} as score
+          from ${table}
+          join sources s on s.id = ${alias}.source_id and s.tenant_id = $1 and s.archived_at is null
+          join documents d on d.id = ${alias}.document_id and d.source_id = s.id and d.archived_at is null
+          where ($2::uuid is null or ${alias}.source_id = $2)
+            and ($4::uuid is null or ${alias}.document_id = $4)
+            ${event ? "and e.deleted_at is null" : ""}
+          offset 0
+        ) ranked where score is not null
+      ), batch as (
+        select id, score from matches order by score, id limit $5 offset $6
+      )
+      select totals.total, hit.*
+      from (select count(*)::int as total from matches) totals
+      left join (
+        select b.id, b.score, ${event ? "e.title" : "coalesce(c.heading, '')"} as title,
+          case when b.score in (2, 7) then left(${event ? "coalesce(nullif(e.summary, ''), e.content)" : "c.content"}, 130)
+               else ${search.excerpt(kind, "b.score")} end as snippet,
+          d.title as document, s.name as project
+        from batch b join ${table} on ${alias}.id = b.id
+        join documents d on d.id = ${alias}.document_id join sources s on s.id = d.source_id
+      ) hit on true order by hit.score, hit.id
+    `, [input.tenantId, input.projectId ?? null, input.term, input.documentId ?? null, pageSize, (page - 1) * pageSize]);
+    const total = rows[0].total;
+    return {
+      hits: rows.flatMap(({ id, score, total: _total, ...hit }) => id ? [{ ...hit, id, kind, field: matchFields[score] }] : []),
+      total, hasMore: page * pageSize < total
+    };
+  };
+  const [events, chunks] = await Promise.all([
+    input.kind === "chunk" ? undefined : readPage("event"),
+    input.kind === "event" ? undefined : readPage("chunk")
+  ]);
+  return {
+    hits: [...(events?.hits ?? []), ...(chunks?.hits ?? [])],
+    page, pageSize, totals: { event: events?.total, chunk: chunks?.total },
+    hasMore: Boolean(events?.hasMore || chunks?.hasMore)
+  };
 }
 
 export async function getProjectGraph(input: {
@@ -1447,7 +1376,8 @@ export async function getProjectGraph(input: {
   const normalizedEntityName = input.entityName?.trim() ?? "";
   const entityIdsFromInput = uniqueIds(input.entityIds);
   const graphQuery = chunkIds.length || requestedEventIds.length || entityIdsFromInput.length || normalizedEntityName
-    ? "" : input.query?.normalize("NFKC").trim().toLowerCase() ?? "";
+    ? "" : input.query?.trim().toLowerCase() ?? "";
+  const text = textSearch(graphQuery, "$7");
   const exactEntityGroupIds = normalizedEntityName
     ? (
         await pool.query(
@@ -1514,7 +1444,7 @@ export async function getProjectGraph(input: {
     ? { mode: "exclude", categories: [] }
     : { mode: "include", categories: [input.eventCategory] });
   const results = await pool.query<{
-    ids: string[];
+    batch: { id: string; match_rank: number }[];
     page: number;
     total: number;
     categories: NonNullable<ProjectGraphRecord["eventCategories"]>;
@@ -1524,7 +1454,7 @@ export async function getProjectGraph(input: {
         select ent.id
         from entities ent
         where ent.source_id = $1 and $7::text <> '' and (
-          strpos(lower(ent.name), $7) > 0 or strpos(ent.normalized_name, $7) > 0
+          ${text.has("ent.name")} or ${text.has("ent.normalized_name")}
         )
       ),
       linked_event_ids as (
@@ -1534,47 +1464,44 @@ export async function getProjectGraph(input: {
         union
         select ee.event_id
         from query_entities ent
-        join event_entities ee on ee.entity_id = ent.id
+        cross join lateral (select event_id from event_entities where entity_id = ent.id offset 0) ee
       ),
-      active_events as not materialized (
-        select e.id, e.rank, btrim(coalesce(e.category, '')) as category, e.title, e.chunk_id
+      matching_chunks as (
+        select c.id, ${text.rank("chunk")} as score
+        from source_chunks c join documents d on d.id = c.document_id and d.source_id = c.source_id
+        join sources s on s.id = c.source_id
+        where $7::text <> '' and c.source_id = $1 and s.tenant_id = $2
+          and d.archived_at is null and s.archived_at is null
+        offset 0
+      ),
+      active_events as (
+        select e.id, e.rank, e.chunk_id, btrim(coalesce(e.category, '')) as category,
+          case when $7::text <> '' then ${text.rank("event")} end as score
         from events e
-        join documents d on d.id = e.document_id
+        join documents d on d.id = e.document_id and d.source_id = e.source_id
         join sources s on s.id = e.source_id
         where e.source_id = $1 and s.tenant_id = $2 and s.archived_at is null
           and d.archived_at is null and e.deleted_at is null
+        offset 0
       ),
-      primary_matches as materialized (
-        select e.id, e.rank, e.category,
-          case
-            when not $10::boolean or e.id = any($3::uuid[]) then 0
-            when e.chunk_id = any($4::uuid[]) then 1
-            when $7::text <> '' and strpos(lower(e.title), $7) > 0 then 2
-            else 3
-          end as match_rank
-        from active_events e
-        left join linked_event_ids linked on linked.event_id = e.id
-        where not $10::boolean
-           or e.id = any($3::uuid[])
-           or e.chunk_id = any($4::uuid[])
-           or ($7::text <> '' and strpos(lower(e.title), $7) > 0)
-           or linked.event_id is not null
-      ),
-      fallback_candidates as materialized (
-        select e.id, e.rank, btrim(coalesce(e.category, '')) as category,
-          case
-            when strpos(lower(coalesce(c.heading, '')), $7) > 0 then 4
-            when strpos(lower(coalesce(c.content, '')), $7) > 0 then 5
-          end as match_rank
-        from active_events e
-        join source_chunks c on c.id = e.chunk_id
-        where $7::text <> '' and not exists (select 1 from primary_matches)
-      ),
-      matches as (
-        select id, rank, category, match_rank from primary_matches
-        union all
-        select id, rank, category, match_rank from fallback_candidates
-        where match_rank = (select min(match_rank) from fallback_candidates)
+      matches as materialized (
+        select * from (
+          select e.id, e.rank, e.category,
+            case
+              when not $10::boolean or e.id = any($3::uuid[]) then 0
+              when e.chunk_id = any($4::uuid[]) then 1
+              when $7::text <> '' then least(
+                e.score,
+                case when linked.event_id is not null then 3 end,
+                c.score
+              )
+              when linked.event_id is not null then 3
+            end as match_rank
+          from active_events e
+          left join linked_event_ids linked on linked.event_id = e.id
+          left join matching_chunks c on c.id = e.chunk_id and c.score is not null
+          offset 0
+        ) ranked where match_rank is not null
       ),
       category_counts as (
         select category, count(*)::int as count from matches group by category
@@ -1591,10 +1518,10 @@ export async function getProjectGraph(input: {
         from filtered
       )
       select total, page,
-        array(
-          select id from filtered order by match_rank, rank, id
+        coalesce((select jsonb_agg(b order by match_rank, rank, id) from (
+          select id, match_rank, rank from filtered order by match_rank, rank, id
           limit $6::int offset ((pagination.page - 1)::bigint * coalesce($6::int, 0))
-        ) as ids,
+        ) b), '[]'::jsonb) as batch,
         coalesce(
           (select jsonb_agg(to_jsonb(category_counts) order by count desc, category) from category_counts),
           '[]'::jsonb
@@ -1607,7 +1534,9 @@ export async function getProjectGraph(input: {
       graphQuery, eventFilter.categories, input.page ?? 1, hasFocus, eventFilter.mode === "include"
     ]
   );
-  const { ids: selectedEventIds, page, total, categories } = results.rows[0];
+  const { batch, page, total, categories } = results.rows[0];
+  const selectedEventIds = batch.map(item => item.id);
+  const fields = new Map(batch.map(item => [item.id, matchFields[item.match_rank]]));
 
   const eventsResult =
     selectedEventIds.length === 0
@@ -1645,6 +1574,7 @@ export async function getProjectGraph(input: {
 
   const events: ProjectGraphEventRecord[] = eventsResult.rows.map((row) => ({
     id: String(row.id),
+    matchField: graphQuery ? fields.get(String(row.id)) : undefined,
     sourceId: String(row.source_id),
     documentId: row.document_id == null ? null : String(row.document_id),
     chunkId: row.chunk_id == null ? null : String(row.chunk_id),

@@ -320,10 +320,18 @@ async function smoke(contents, origin, profile, mode) {
           title: '青色包装', category: '包装', entities: [{ type: '颜色', name: '青' }]
         } },
         { key: '3', heading: '建材目录', content: '这份总目录还顺带列举沥青。', event: {
-          title: '通用建材目录', category: '目录', entities: [{ type: '建材', name: '建材目录' }]
+          title: '通用建材目录', summary: '建材摘要', content: '建材记录', category: '目录', entities: [{ type: '建材', name: '建材目录' }]
         } },
         { key: '4', heading: '材料检测', content: '检测。', event: {
           title: '沥青检验报告', category: '检测', entities: [{ type: '机构', name: '材料实验室' }]
+        } },
+        { key: '5', heading: '工厂记录', content: '原料批次记录', event: {
+          title: '工厂生产情况', summary: '产量记录', content: '库存记录提到沥青和正文专用词。', category: '库存',
+          entities: [{ type: '工厂', name: '华东工厂' }]
+        } },
+        { key: '6', heading: '油品', content: '油品记录', event: {
+          title: '炼厂记录', summary: '摘要提及沥青。', content: '原料供应', category: '货运',
+          keywords: ['关键词专用词'], entities: [{ type: '工厂', name: '华南工厂' }]
         } },
       ] }]
     };
@@ -335,12 +343,46 @@ async function smoke(contents, origin, profile, mode) {
   const exactQuery = encodeURIComponent('沥青');
   const graphPath = `/api/projects/${project.id}/graph`;
   const asphalt = (await api(`${graphPath}?query=${exactQuery}`)).graph;
-  assert.deepEqual(asphalt.events.map(item => item.title).sort(), ['沥青检验报告', '道路铺面记录'].sort());
+  assert.deepEqual(asphalt.events.map(item => item.title).sort(), ['沥青检验报告', '道路铺面记录', '通用建材目录', '工厂生产情况', '炼厂记录'].sort());
   const asphaltEntity = asphalt.entities.find(item => item.name === '沥青');
   assert.ok(asphalt.edges.some(edge => edge.entityId === asphaltEntity?.id), 'Exact graph search lost its matching entity');
   const { suggestions: asphaltSuggestions } = await api(`${graphPath}/suggestions?q=${exactQuery}`);
-  assert.ok(asphaltSuggestions.length && asphaltSuggestions.every(item => item.label.includes('沥青')),
-    'Search suggestions must have a matching title, chunk heading or entity name');
+  assert.deepEqual(asphalt.events.map(item => item.matchField), ['title','entity','summary','content','chunk']);
+  assert.ok(asphaltSuggestions.every(item => item.label.includes('沥青') || item.snippet?.includes('沥青')));
+  assert.ok(asphaltSuggestions.some(item => item.kind === 'event' && item.matchField === 'content'));
+  assert.ok(asphaltSuggestions.some(item => item.kind === 'chunk' && item.matchField === 'chunk'));
+  const onlyKeywords = await api(graphPath + '?query=' + encodeURIComponent('关键词专用词') + '&page=1');
+  assert.deepEqual(onlyKeywords.graph.events.map(e => e.matchField), ['keywords']);
+  const onlyBody = await api(graphPath + '?query=' + encodeURIComponent('正文专用词') + '&page=1');
+  assert.deepEqual(onlyBody.graph.events.map(e => e.matchField), ['content']);
+  assert.ok(onlyBody.graph.entities.some(item => item.name === '华东工厂'));
+  const mentionPage = (term, kind, page, documentId) => api('/api/chain-atlas/mentions', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ projectId: project.id, term, kind, page, documentId })
+  });
+  for (const kind of ['event', 'chunk']) {
+    const first = await mentionPage('mto', kind, 1);
+    assert.ok(first.totals[kind] >= chunksPerFile * 3);
+    assert.equal(first.hits.length, 20);
+    const distinct = new Set(first.hits.map(hit => hit.id));
+    let next = first;
+    while (next.hasMore) {
+      next = await mentionPage('mto', kind, next.page + 1);
+      assert.ok(next.hits.length && next.hits.length <= 20);
+      for (const hit of next.hits) {
+        assert.equal(hit.kind, kind);
+        assert.ok(!distinct.has(hit.id));
+        distinct.add(hit.id);
+      }
+    }
+    assert.equal(distinct.size, first.totals[kind]);
+    assert.deepEqual((await mentionPage('mto', kind, 1)).hits, first.hits);
+    assert.equal((await mentionPage('醇', kind, 1, imported[0].id)).totals[kind], 30);
+  }
+  const unlinked = await mentionPage('这份资料只有原文', 'chunk', 1);
+  assert.ok(unlinked.hits.length);
+  assert.equal((await mentionPage('%', 'chunk', 1)).totals.chunk, 0);
+  console.log('Mixed graph recall, body-only event, unlinked chunks and complete text paging passed.');
   const noMatch = (await api(`${graphPath}?query=%25`)).graph;
   assert.equal(noMatch.events.length, 0, 'A literal percent sign must not match all events');
 

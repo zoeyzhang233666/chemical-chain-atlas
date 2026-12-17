@@ -652,7 +652,7 @@ button.chain-atlas-row-main:hover .chain-atlas-node-label {
   border-color: var(--atlas-accent); color: var(--atlas-accent); font-weight: 650;
 }
 .atlas-topic-tools { display: flex; gap: 8px; flex-wrap: wrap; }
-.atlas-topic-tools input, .atlas-topic-tools select, .atlas-topic-tools button, .atlas-reverse-launch, .atlas-examples button {
+.atlas-topic-tools input, .atlas-topic-tools select, .atlas-topic-tools button {
   background: var(--surface-inset); border: 1px solid var(--hairline); padding: 6px 9px;
   font-size: .79rem; border-radius: 8px; color: var(--text); min-height: 35px; min-width: 0;
 }
@@ -675,17 +675,17 @@ button.chain-atlas-row-main:hover .chain-atlas-node-label {
 .atlas-path-row svg { flex: none; color: var(--text-muted); }
 .atlas-path-row b { color: var(--atlas-accent); margin-right: 8px; font-weight: 600; font-size: .74rem; }
 .atlas-path-row small { display: block; color: var(--text-muted); margin-top: 2px; font-size: .73rem; }
-.atlas-path-row:hover, .atlas-examples button:hover { background: var(--atlas-wash); }
+.atlas-path-row:hover { background: var(--atlas-wash); }
 .atlas-path-row code { color: var(--text-muted); font-size: .76rem; }
-.atlas-reverse-launch { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; font-weight: 550; }
-.atlas-reverse-launch:hover, .atlas-topic-tools button[aria-pressed="true"] {
+.atlas-topic-tools button[aria-pressed="true"] {
   background: var(--atlas-wash); border-color: var(--atlas-line); color: var(--atlas-accent);
 }
-.atlas-reverse .chain-atlas-search { flex: 0 0 auto; }
-.atlas-reverse .atlas-path-row { border-bottom: 1px solid var(--hairline); border-radius: 0; }
-.atlas-examples { display: flex; flex-wrap: wrap; gap: 8px; margin-block: 12px; }
 .atlas-more { width: 100%; text-align: center; padding: 12px; color: var(--atlas-accent); font-size: .82rem; }
 
 .atlas-path-link { display: inline-flex; align-items: center; gap: 4px; color: var(--text-muted); cursor: pointer;
   font-size: .76rem; white-space: nowrap; padding: 4px; border-radius: 6px; }
 .atlas-path-link:hover { color: var(--atlas-accent); background: var(--atlas-wash); }
+.atlas-topic-links { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; padding: 0 4px; }
+.atlas-topic-links .atlas-path-link { color: var(--atlas-accent); }
+.atlas-topic-links .atlas-paths[open] { flex: 1 0 100%; }
+.chain-atlas-toolbar .chain-atlas-mentions { border-radius: 8px; padding-inline: 13px; }

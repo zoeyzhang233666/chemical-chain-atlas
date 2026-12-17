@@ -1,3 +1,4 @@
+import { matchLabel } from "../lib/search-field";
 import { Component, useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import {
   Background,
@@ -160,6 +161,7 @@ type GraphProps = {
   onPickNode?: (node: QuestionAnchor & { label: string }) => void;
   language: SupportedLanguage;
   onSearch?: (query: string) => void;
+  onSearchText?: (query: string) => void;
   onRequestSuggestions?: (
     query: string,
     signal: AbortSignal,
@@ -669,7 +671,7 @@ function ProjectGraphCanvas(props: GraphProps) {
           if (controller.signal.aborted) return;
           setRemoteSuggestionState({ query, loading: false, suggestions: [] });
         });
-    }, 75);
+    }, 260);
 
     return () => {
       window.clearTimeout(timer);
@@ -1147,6 +1149,11 @@ function ProjectGraphCanvas(props: GraphProps) {
   }
 
   function selectSuggestion(suggestion: GraphSuggestion) {
+    if (suggestion.remote && suggestion.kind === "chunk" && !suggestion.weight) {
+      setSuggestionsOpen(false);
+      props.onOpenChunk(suggestion.id);
+      return;
+    }
     const shouldLoadFromProject =
       Boolean(suggestion.remote) ||
       (suggestion.kind === "entity" && Boolean(props.onSelectSuggestion));
@@ -1423,6 +1430,7 @@ function ProjectGraphCanvas(props: GraphProps) {
         <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
         <input
           value={graphQuery}
+          maxLength={120}
           onChange={(event) => {
             const nextQuery = event.target.value;
             setGraphQuery(nextQuery);
@@ -1472,6 +1480,18 @@ function ProjectGraphCanvas(props: GraphProps) {
         )}
         {suggestionsOpen && !composingGraphQuery && graphQuery.trim() ? (
           <div className="mt-1 max-h-72 overflow-y-auto rounded-lg border border-border bg-background p-1 shadow-xl">
+            <div className="flex flex-wrap items-center justify-between gap-1 border-b border-border p-1 text-xs">
+              <button type="button" className="rounded-md px-2 py-2 font-medium text-primary hover:bg-accent"
+                onMouseDown={e => e.preventDefault()}
+                onClick={() => { setSuggestionsOpen(false); props.onSearch?.(graphQuery.trim()); }}>
+                {graphText(props.language, "搜索全部关联事件 ↵", "Search all related events ↵")}
+              </button>
+              {props.onSearchText && <button type="button" className="rounded-md px-2 py-2 text-primary hover:bg-accent"
+                onMouseDown={e => e.preventDefault()}
+                onClick={() => { setSuggestionsOpen(false); props.onSearchText?.(graphQuery.trim()); }}>
+                {graphText(props.language, "查看原文", "Source text")}
+              </button>}
+            </div>
             {suggestions.length > 0 ? (
               suggestions.map((suggestion) => (
                 <button
@@ -1481,11 +1501,14 @@ function ProjectGraphCanvas(props: GraphProps) {
                   onMouseDown={(event) => event.preventDefault()}
                   onClick={() => selectSuggestion(suggestion)}
                 >
-                  <span className="min-w-0 truncate text-sm">
-                    <RichTextFragment text={suggestion.label} />
+                  <span className="min-w-0 text-sm">
+                    <span className="block truncate"><RichTextFragment text={suggestion.label} /></span>
+                    {suggestion.snippet && suggestion.matchField !== "title" && suggestion.matchField !== "heading" &&
+                      <span className="block truncate text-xs text-muted-foreground">{suggestion.snippet}</span>}
                   </span>
                   <span className="shrink-0 text-[11px] text-muted-foreground">
-                    {formatGraphSuggestionKindLabel(suggestion, props.language)}
+                    {suggestion.matchField ? matchLabel(suggestion.matchField, props.language) :
+                      formatGraphSuggestionKindLabel(suggestion, props.language)}
                   </span>
                 </button>
               ))
@@ -1698,6 +1721,8 @@ function GraphCanvasControls(props: {
                         setEventsOpen(false);
                         props.onOpenEvent(event.id);
                       }}>
+                      {event.matchField && <span className="mr-2 text-xs text-primary">
+                        {matchLabel(event.matchField, props.language)}</span>}
                       {event.title}
                     </button>
                   ))}
@@ -3323,6 +3348,8 @@ function compareEvents(
 }
 
 type GraphSuggestion = {
+  matchField?: ProjectGraphSuggestionRecord["matchField"];
+  snippet?: string;
   id: string;
   label: string;
   kind: "chunk" | "entity" | "event";
@@ -3448,6 +3475,13 @@ function diversifyGraphSuggestions(
 ): GraphSuggestion[] {
   const result: GraphSuggestion[] = [];
   const seen = new Set<string>();
+  // Keep the first event and chunk above the fold even on common entity names.
+  const kinds = new Set<string>();
+  for (const suggestion of sortedSuggestions) {
+    if (result.length >= limit || kinds.has(suggestion.kind)) continue;
+    kinds.add(suggestion.kind);
+    addGraphSuggestion(result, seen, suggestion);
+  }
   for (const suggestion of sortedSuggestions) {
     if (result.length >= limit) break;
     addGraphSuggestion(result, seen, suggestion);

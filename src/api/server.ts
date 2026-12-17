@@ -403,7 +403,13 @@ export function buildHttpServer() {
 
 
   app.post("/api/chain-atlas/mentions", async request => {
-    const input = z.object({ term: z.string().trim().min(2).max(120), projectId: z.guid().optional() }).parse(request.body);
+    const input = z.object({
+      term: z.string().trim().min(1).max(120).refine(term => !term.includes("\0")),
+      projectId: z.guid().optional(),
+      documentId: z.guid().optional(),
+      kind: z.enum(["event", "chunk"]).optional(),
+      page: z.number().int().min(1).max(2_147_483_647).optional()
+    }).parse(request.body);
     return webuiService.searchAtlasMentions(input);
   });
 
@@ -788,7 +794,7 @@ export function buildHttpServer() {
     const matches = [];
     for (const project of projects) {
       const suggestions = await webuiService.searchProjectGraphSuggestions(project.id, {
-        query, limit, includeContent: true
+        query, limit
       });
       matches.push(...suggestions.map((suggestion) => ({
         ...suggestion, projectId: project.id, projectName: project.name

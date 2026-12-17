@@ -1,3 +1,4 @@
+import { MentionDialog } from "./components/MentionDialog";
 import {
   lazy,
   startTransition,
@@ -20,6 +21,7 @@ import {
   ChevronLeft,
   ChevronRight,
   FileText,
+  FileSearch,
   Folder,
   FolderOpen,
   ListTree,
@@ -62,6 +64,7 @@ import type {
   EventRecord,
   McpToolCallRecord,
   ManualImportFormat,
+  MentionScope,
   ModelCallLogRecord,
   ProjectGraphRecord,
   ProjectGraphEventFilter,
@@ -115,6 +118,7 @@ type ExportProfile = "simple" | "full";
 type KnowledgeAssetEntityScope = "document" | "project";
 type KnowledgeAssetEntityExportFormat = "csv" | "markdown" | "json";
 type AnswerCitation = {
+  rawContent?: string | null;
   index: number;
   chunkId: string;
   sourceId: string;
@@ -141,6 +145,7 @@ type DetailDrawer =
       chemical?: Chemical;
       aggregateMode?: boolean;
       atlasTitle?: string;
+      textScope?: MentionScope;
     }
   | { type: "citation"; citation: AnswerCitation }
   | { type: "chunk"; detail: ChunkDrawerDetail }
@@ -260,6 +265,9 @@ function AppShell() {
   const [graphEventPage, setGraphEventPage] = useState(1);
   const [resultView, setResultView] = useState<ResultView>("overview");
   const [drawer, setDrawer] = useState<DetailDrawer>(null);
+  const [textSearch, setTextSearch] = useState<{
+    scope: MentionScope; origin: DetailDrawer; history: LoadedDetailDrawer[];
+  } | null>(null);
   const [drawerHistory, setDrawerHistory] = useState<LoadedDetailDrawer[]>([]);
   const drawerRequest = useRef<AbortController | null>(null);
   const [showArchivedProjects, setShowArchivedProjects] = useState(false);
@@ -1062,6 +1070,18 @@ function AppShell() {
     setDrawerHistory((history) => history.length ? [] : history);
   }, []);
 
+  function showTextSearch(scope: MentionScope) {
+    setTextSearch({ scope, origin: drawer?.type === "entity" && drawer.textScope ? drawer : null, history: drawerHistory });
+    closeDetailDrawer();
+  }
+
+  function dismissTextSearch() {
+    drawerRequest.current?.abort();
+    setDrawer(textSearch?.origin ?? null);
+    setDrawerHistory(textSearch?.origin ? textSearch.history : []);
+    setTextSearch(null);
+  }
+
   function goBackDetailDrawer() {
     drawerRequest.current?.abort();
     setDrawerHistory((history) => {
@@ -1251,6 +1271,7 @@ function AppShell() {
           sameNameDetails.length > 0 ? sameNameDetails : undefined,
         chemical,
         aggregateMode: true,
+        textScope: { term: input.title, names: input.names, projectId: input.projectId, document: input.document },
         atlasTitle: input.document ? input.title + " · " + input.document.title : input.title,
       });
       focusGraphDrawerNode(primary.id, request.signal);
@@ -1295,6 +1316,7 @@ function AppShell() {
         documentId: chunk?.documentId ?? baseCitation.documentId,
         heading: chunk?.heading || baseCitation.heading,
         content: chunk?.content || baseCitation.content,
+        rawContent: chunk?.rawContent,
         rank: chunk?.rank ?? baseCitation.rank,
         document: chunk?.document ?? baseCitation.document,
       };
@@ -1423,6 +1445,28 @@ function AppShell() {
   function toggleUtilityView(view: "mcp" | "settings") {
     setWorkspaceView((current) => current === view ? lastDatabaseView.current : view);
   }
+
+  const drawerPanel = drawer ? (
+        <DetailDrawer
+          drawer={drawer}
+          onSearchText={showTextSearch}
+          canGoBack={Boolean(textSearch) || drawerHistory.length > 0}
+          onBack={drawerHistory.length ? goBackDetailDrawer : closeDetailDrawer}
+          onClose={closeDetailDrawer}
+          onOpenChunk={(chunkId) =>
+            void openChunkDetail(chunkId, { pushHistory: true })
+          }
+          onOpenEvent={(eventId) =>
+            void openEventDetail(eventId, { pushHistory: true })
+          }
+          onOpenEntity={(entityId, options) =>
+            void openEntityDetail(entityId, {
+              pushHistory: true,
+              ...options,
+            })
+          }
+        />
+      ) : null;
 
   const leftRailEffectiveWidth = isLeftRailCollapsed
     ? LEFT_RAIL_COLLAPSED_WIDTH
@@ -1639,6 +1683,7 @@ function AppShell() {
                 onEventPageChange={setGraphEventPage}
                 isLoading={projectGraphStatus === "idle" || projectGraphStatus === "loading"}
                 onSearch={searchProjectGraph}
+                onSearchText={term => showTextSearch({ term, projectId: selectedProjectId })}
                 onRequestSuggestions={requestProjectGraphSuggestions}
                 onSelectSuggestion={selectProjectGraphSuggestion}
                 onOpenChunk={(chunkId) => void openChunkDetail(chunkId)}
@@ -1651,10 +1696,7 @@ function AppShell() {
                   key={atlasRevision}
                   project={selectedProject}
                   onOpenKnowledge={(input) => void openAtlasKnowledge(input)}
-                  onOpenMention={hit => {
-                    if (hit.kind === "event") void openEventDetail(hit.id);
-                    else void openChunkDetail(hit.id);
-                  }}
+                  onSearchText={showTextSearch}
                 />
               </Suspense>
             ) : (
@@ -1664,26 +1706,12 @@ function AppShell() {
         </div>
       </div>
 
-      {drawer ? (
-        <DetailDrawer
-          drawer={drawer}
-          canGoBack={drawerHistory.length > 0}
-          onBack={goBackDetailDrawer}
-          onClose={closeDetailDrawer}
-          onOpenChunk={(chunkId) =>
-            void openChunkDetail(chunkId, { pushHistory: true })
-          }
-          onOpenEvent={(eventId) =>
-            void openEventDetail(eventId, { pushHistory: true })
-          }
-          onOpenEntity={(entityId, options) =>
-            void openEntityDetail(entityId, {
-              pushHistory: true,
-              ...options,
-            })
-          }
-        />
-      ) : null}
+      {textSearch ? <MentionDialog scope={textSearch.scope} onClose={dismissTextSearch}
+        onDismissDetail={drawerHistory.length ? goBackDetailDrawer : closeDetailDrawer}
+        onOpen={hit => {
+          if (hit.kind === "event") void openEventDetail(hit.id);
+          else void openChunkDetail(hit.id);
+        }}>{drawerPanel}</MentionDialog> : drawerPanel}
     </div>
   );
 }
@@ -4665,6 +4693,7 @@ function ProjectGraphWorkspace(props: {
   onEventPageChange: (page: number) => void;
   isLoading: boolean;
   onSearch: (query: string) => void;
+  onSearchText: (term: string) => void;
   onRequestSuggestions: (
     query: string,
     signal: AbortSignal,
@@ -4744,6 +4773,7 @@ function ProjectGraphWorkspace(props: {
           language={language}
           onSearch={props.onSearch}
           onRequestSuggestions={props.onRequestSuggestions}
+          onSearchText={props.onSearchText}
           onSelectSuggestion={props.onSelectSuggestion}
           onOpenChunk={props.onOpenChunk}
           onOpenEvent={props.onOpenEvent}
@@ -6033,6 +6063,7 @@ function CopyableCodeBlock({ label, value }: { label: string; value: string }) {
 }
 
 function DetailDrawer(props: {
+  onSearchText: (scope: MentionScope) => void;
   drawer: ActiveDetailDrawer;
   canGoBack: boolean;
   onBack: () => void;
@@ -6117,6 +6148,14 @@ function DetailDrawer(props: {
             </Button>
           </div>
         </div>
+        {drawer.type === "entity" && drawer.textScope && (
+          <div className="border-b border-border px-4 py-2">
+            <Button variant="outline" size="sm" aria-haspopup="dialog"
+              onClick={() => props.onSearchText(drawer.textScope!)}>
+              <FileSearch size={15}/>{t("查看原文", "Source text")}
+            </Button>
+          </div>
+        )}
         <div className="min-h-0 flex-1 overflow-y-auto p-4 scrollbar-thin">
           {drawer.type === "pending" ? (
             drawer.error ? (
@@ -6178,6 +6217,10 @@ function EventDetailPanel({
       />
       <DocumentSourceDetails document={detail.document} />
       <PanelInfo label={t("事件分类", "Event category")} value={categoryLabel} />
+      {detail.event.summary && detail.event.content && detail.event.summary !== detail.event.content &&
+        <PanelInfo label={t("事件摘要", "Summary")} value={detail.event.summary} multiline />}
+      {Boolean(detail.event.keywords?.length) &&
+        <PanelInfo label={t("事件关键词", "Event keywords")} value={detail.event.keywords!.join(" · ")} multiline />}
       <PanelInfo
         label={t("事件内容", "Event content")}
         value={detail.event.content || detail.event.summary}
@@ -6214,6 +6257,8 @@ function EventDetailPanel({
               <p className="whitespace-pre-wrap text-sm leading-6">
                 <RichTextFragment text={detail.chunk.content} />
               </p>
+              {detail.chunk.rawContent && detail.chunk.rawContent !== detail.chunk.content &&
+                <PanelInfo label={t("原始切片", "Raw chunk")} value={detail.chunk.rawContent} multiline />}
             </CardContent>
           </Card>
         ) : (
@@ -6756,6 +6801,8 @@ function CitationDetailPanel({ citation }: { citation: AnswerCitation }) {
             <p className="whitespace-pre-wrap break-words text-sm leading-6">
               <RichTextFragment text={citation.content} />
             </p>
+            {citation.rawContent && citation.rawContent !== citation.content &&
+              <PanelInfo label={t("原始切片", "Raw chunk")} value={citation.rawContent} multiline />}
           </CardContent>
         </Card>
       </PanelSection>

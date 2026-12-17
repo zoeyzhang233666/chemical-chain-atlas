@@ -96,9 +96,14 @@ export const api = {
     return request<{ documents: DocumentRecord[] }>(`/api/projects/${projectId}/documents${query}`);
   },
 
-  async searchAtlasMentions(term: string, projectId: string | undefined, signal: AbortSignal) {
-    return request<{ hits: AtlasMention[]; hasMore: boolean }>("/api/chain-atlas/mentions", {
-      method: "POST", body: JSON.stringify({ term, projectId }), signal,
+  async searchAtlasMentions(input: {
+    term: string; projectId?: string; documentId?: string; kind?: AtlasMention["kind"]; page: number;
+  }, signal: AbortSignal) {
+    return request<{
+      hits: AtlasMention[]; hasMore: boolean; totals: Partial<Record<AtlasMention["kind"], number>>;
+      page: number; pageSize: number;
+    }>("/api/chain-atlas/mentions", {
+      method: "POST", body: JSON.stringify(input), signal,
     });
   },
 

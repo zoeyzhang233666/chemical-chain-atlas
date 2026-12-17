@@ -1,3 +1,4 @@
+import type { MentionQuery } from "../db/text-search.js";
 import { randomUUID } from "node:crypto";
 import type { Readable } from "node:stream";
 import { setImmediate } from "node:timers/promises";
@@ -561,7 +562,7 @@ export class WebuiService {
     });
   }
 
-  async searchAtlasMentions(input: { projectId?: string; term: string }, tenantId = config.DEFAULT_TENANT_ID) {
+  async searchAtlasMentions(input: MentionQuery, tenantId = config.DEFAULT_TENANT_ID) {
     return searchAtlasMentions({ ...input, tenantId });
   }
 
@@ -583,15 +584,14 @@ export class WebuiService {
 
   async searchProjectGraphSuggestions(
     projectId: string,
-    input: { query: string; limit?: number; includeContent?: boolean },
+    input: { query: string; limit?: number },
     tenantId = config.DEFAULT_TENANT_ID
   ) {
     return searchProjectGraphSuggestions({
       sourceId: projectId,
       tenantId,
       query: input.query,
-      limit: input.limit,
-      includeContent: input.includeContent
+      limit: input.limit
     });
   }
 
