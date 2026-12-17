@@ -19,6 +19,7 @@ import {
   getProjectGraph,
   getProjectStats,
   searchAtlasMentions,
+  readAssetPage,
   getDocumentStats,
   getSource,
   listChunksByDocument,
@@ -560,6 +561,10 @@ export class WebuiService {
       tenantId,
       includeArchived: input.includeArchived ?? false
     });
+  }
+
+  async readAssetPage(input: MentionQuery & { projectId: string; kind: "event" | "chunk" }, tenantId = config.DEFAULT_TENANT_ID) {
+    return readAssetPage({ ...input, tenantId });
   }
 
   async searchAtlasMentions(input: MentionQuery, tenantId = config.DEFAULT_TENANT_ID) {

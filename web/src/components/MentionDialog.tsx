@@ -9,9 +9,9 @@ import "./mention-dialog.css";
 type Kind = AtlasMention["kind"];
 type Page = { hits: AtlasMention[]; total: number; pageSize: number; page: number };
 type Open = (hit: AtlasMention) => void;
-const kinds = ["event", "chunk"] as const;
+const kinds = ["event", "chunk", "entity"] as const;
 
-function Highlight({ text, term }: { text: string; term: string }) {
+export function Highlight({ text, term }: { text: string; term: string }) {
   const fold = (s: string) => s.replace(/[A-Z]/g, c => c.toLowerCase())
     .replace(/[₀-₉]/gu, c => String(c.charCodeAt(0) - 0x2080));
   const source = fold(text), key = fold(term);
@@ -24,7 +24,7 @@ function Highlight({ text, term }: { text: string; term: string }) {
   return <>{parts}{text.slice(offset)}</>;
 }
 
-function PageNumber({ page, last, turn }: { page: number; last: number; turn: (n: number) => void }) {
+export function PageNumber({ page, last, turn }: { page: number; last: number; turn: (n: number) => void }) {
   const { t } = useI18n();
   const [value, setValue] = useState(String(page));
   return <label className="mention-jump">
@@ -41,10 +41,12 @@ function PageNumber({ page, last, turn }: { page: number; last: number; turn: (n
   </label>;
 }
 
-function Results({ term, projectId, documentId, onOpen }: {
+export function TextResults({ term, projectId, documentId, onOpen, includeEntities, directory, textFirst, delay = 0 }: {
   term: string; projectId?: string; documentId?: string; onOpen: Open;
+  textFirst?: boolean; includeEntities?: boolean; directory?: { count: number; content: ReactNode }; delay?: number;
 }) {
   const { t, language } = useI18n();
+  const [showDirectory, setShowDirectory] = useState(Boolean(directory?.count && !textFirst));
   const [active, setActive] = useState<Kind>("event");
   const [pages, setPages] = useState<Partial<Record<Kind, Page>>>({});
   const [request, setRequest] = useState<{ kind?: Kind; page: number } | null>({ page: 1 });
@@ -61,7 +63,8 @@ function Results({ term, projectId, documentId, onOpen }: {
     if (!request || failed || !term) return;
     const controller = new AbortController();
     const { kind, page } = request;
-    void api.searchAtlasMentions({ term, projectId, documentId, kind, page }, controller.signal).then(result => {
+    const timer = window.setTimeout(() => {
+    void api.searchAtlasMentions({ term, projectId, documentId, kind, page, includeEntities }, controller.signal).then(result => {
       if (controller.signal.aborted) return;
       const updates: Partial<Record<Kind, Page>> = {};
       for (const section of kinds) {
@@ -74,11 +77,15 @@ function Results({ term, projectId, documentId, onOpen }: {
         if (saved.size > 8) saved.delete(saved.keys().next().value!);
       }
       setPages(previous => ({ ...previous, ...updates }));
-      if (!kind && !updates.event?.total && updates.chunk?.total) setActive("chunk");
+      if (!kind && !updates.event?.total) {
+        if (updates.chunk?.total) setActive("chunk");
+        else if (updates.entity?.total) setActive("entity");
+      }
       setRequest(null);
     }, () => { if (!controller.signal.aborted) setFailed(true); });
-    return () => controller.abort();
-  }, [request, term, projectId, documentId, failed]);
+    }, kind ? 0 : delay);
+    return () => { window.clearTimeout(timer); controller.abort(); };
+  }, [request, term, projectId, documentId, failed, includeEntities, delay]);
 
   useEffect(() => { list.current?.scrollTo(0, 0); }, [data, active]);
 
@@ -93,23 +100,30 @@ function Results({ term, projectId, documentId, onOpen }: {
 
   return <>
     <div className="mention-tabs">
-      {kinds.map(k => <button key={k} type="button" aria-pressed={active === k}
-        disabled={!pages[k]} onClick={() => { setActive(k); setRequest(null); setFailed(false); }}>
-        {k === "event" ? t("事件", "Events") : t("切片", "Chunks")}
+      {directory && <button type="button" aria-pressed={showDirectory} onClick={() => setShowDirectory(true)}>
+        {t("目录节点", "Directory")}<span>{directory.count}</span>
+      </button>}
+      {kinds.filter(k => k !== "entity" || includeEntities).map(k => <button key={k} type="button" aria-pressed={!showDirectory && active === k}
+        disabled={!pages[k] && !directory} onClick={() => {
+          setShowDirectory(false); setActive(k);
+          if (pages[k]) { setRequest(null); setFailed(false); }
+        }}>
+        {k === "event" ? t("事件", "Events") : k === "entity" ? t("实体", "Entities") : t("原文切片", "Source chunks")}
         <span>{pages[k]?.total.toLocaleString() ?? "…"}</span>
       </button>)}
     </div>
+    {showDirectory && directory ? directory.content : <>
     <div className="mention-results scrollbar-thin" ref={list} aria-busy={busy}>
       {failed && <p className="mention-message" role="alert">
         {t("原文检索失败。", "Text search failed. ")}
         <button className="underline" onClick={() => setFailed(false)}>{t("重试", "Retry")}</button>
       </p>}
       {!data && busy && <p className="mention-message" role="status">{t("正在查找原文…", "Searching text…")}</p>}
-      {data?.total === 0 && <p className="mention-message">{pages.event?.total || pages.chunk?.total
+      {data?.total === 0 && <p className="mention-message">{pages.event?.total || pages.chunk?.total || pages.entity?.total
         ? t("此类没有匹配，切换上方分类查看其他结果。", "No matches here. Try the other tab.")
         : t("未找到匹配的文字。可换用别名，或扩大检索范围。", "Try an alias or a wider scope.")}</p>}
       {data?.hits.map(hit => <button key={hit.kind + hit.id} className="mention-result" onClick={() => onOpen(hit)}>
-        <span className="mention-title"><small>{matchLabel(hit.field, language)}</small>
+        <span className="mention-title"><small>{hit.kind === "entity" ? t("实体", "Entity") : matchLabel(hit.field, language)}</small>
           <strong><Highlight text={hit.title || hit.document} term={term} /></strong></span>
         {hit.snippet && hit.snippet !== hit.title && <span><Highlight text={hit.snippet} term={term} /></span>}
         <small>{hit.project} › {hit.document}</small>
@@ -127,6 +141,7 @@ function Results({ term, projectId, documentId, onOpen }: {
         {t("下一批", "Next")}<ChevronRight size={15}/>
       </button>
     </footer>
+    </>}
   </>;
 }
 
@@ -135,23 +150,11 @@ export function MentionDialog({ scope, onOpen, onClose, onDismissDetail, childre
 }) {
   const { t } = useI18n();
   const dialog = useRef<HTMLDialogElement>(null);
-  const [input, setInput] = useState(scope.term);
-  const [term, setTerm] = useState(scope.term);
-  const [revision, setRevision] = useState(0);
-  const [document, setDocument] = useState(scope.document);
-  const alternatives = [...new Set([scope.term, ...scope.names ?? []])].filter(s => s !== term && s && s.length <= 120);
   useEffect(() => {
     const el = dialog.current!;
     el.showModal();
     return () => el.close();
   }, []);
-
-  function submit(value: string) {
-    if (!value.trim() || value.trim().length > 120) return;
-    setInput(value.trim());
-    setTerm(value.trim());
-    setRevision(n => n + 1);
-  }
 
   return <dialog ref={dialog} className="mention-dialog" aria-labelledby="mention-title"
     onCancel={e => { e.preventDefault(); if (children) onDismissDetail(); else onClose(); }}
@@ -160,13 +163,37 @@ export function MentionDialog({ scope, onOpen, onClose, onDismissDetail, childre
       <header className="flex items-center gap-2">
         <FileSearch size={18} className="text-primary" />
         <h2 className="text-base font-semibold" id="mention-title">{t("查看原文", "Source text")}</h2>
+        <span className="flex-1" />
+        <button className="p-1" aria-label={t("关闭原文", "Close source text")} onClick={onClose}><X size={18} /></button>
+      </header>
+      <TextLookup scope={scope} onOpen={onOpen} />
+    </section>
+    {children}
+  </dialog>;
+}
+
+export function TextLookup({ scope, onOpen }: { scope: MentionScope; onOpen: Open }) {
+  const { t } = useI18n();
+  const [input, setInput] = useState(scope.term);
+  const [term, setTerm] = useState(scope.term);
+  const [revision, setRevision] = useState(0);
+  const [document, setDocument] = useState(scope.document);
+  const alternatives = [...new Set([scope.term, ...scope.names ?? []])].filter(s => s !== term && s && s.length <= 120);
+  function submit(value: string) {
+    if (!value.trim() || value.trim().length > 120) return;
+    setInput(value.trim());
+    setTerm(value.trim());
+    setRevision(n => n + 1);
+  }
+
+  return <>
+    <div className="flex items-center gap-2">
         <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
           {document ? document.title : scope.projectId ? t("当前项目", "Current project") : t("全部知识库", "Entire library")}
         </span>
         {document && <button className="shrink-0 text-xs text-primary" onClick={() => setDocument(undefined)}>
           {t("不限文档", "All documents")}</button>}
-        <button className="p-1" aria-label={t("关闭原文", "Close source text")} onClick={onClose}><X size={18} /></button>
-      </header>
+    </div>
       <form onSubmit={e => { e.preventDefault(); submit(input); }}>
         <input type="text" maxLength={120} aria-label={t("原文关键词", "Text query")}
           value={input} onChange={e => setInput(e.target.value)} />
@@ -182,9 +209,7 @@ export function MentionDialog({ scope, onOpen, onClose, onDismissDetail, childre
       <p className="text-xs leading-5 text-muted-foreground">{t(
         "按文字包含关系查找，英文不区分大小写。命中可能出现在其他化合物名称中，请核对上下文。",
         "Case-insensitive substring search. Check context for mentions within other chemical names.")}</p>
-      <Results key={JSON.stringify([term, document?.id, revision])} term={term}
+      <TextResults key={JSON.stringify([term, document?.id, revision])} term={term}
         projectId={scope.projectId} documentId={document?.id} onOpen={onOpen} />
-    </section>
-    {children}
-  </dialog>;
+  </>;
 }

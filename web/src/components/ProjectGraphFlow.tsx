@@ -1,3 +1,4 @@
+import { PageNumber, Highlight } from "./MentionDialog";
 import { matchLabel } from "../lib/search-field";
 import { Component, useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import {
@@ -166,7 +167,6 @@ type GraphProps = {
     query: string,
     signal: AbortSignal,
   ) => Promise<ProjectGraphSuggestionRecord[]>;
-  onSelectSuggestion?: (suggestion: ProjectGraphSuggestionRecord) => void;
   onOpenChunk: (chunkId: string) => void;
   onOpenEvent: (eventId: string) => void;
   onOpenEntity: (entityId: string) => void;
@@ -1149,25 +1149,17 @@ function ProjectGraphCanvas(props: GraphProps) {
   }
 
   function selectSuggestion(suggestion: GraphSuggestion) {
-    if (suggestion.remote && suggestion.kind === "chunk" && !suggestion.weight) {
-      setSuggestionsOpen(false);
-      props.onOpenChunk(suggestion.id);
-      return;
-    }
-    const shouldLoadFromProject =
-      Boolean(suggestion.remote) ||
-      (suggestion.kind === "entity" && Boolean(props.onSelectSuggestion));
-    if (!shouldLoadFromProject) {
+    if (!props.onSearch) {
       revealSuggestion(suggestion);
       return;
     }
-    setGraphQuery(suggestion.label);
+    // Keep a full-text query active even if the user chose a single preview.
+    const term = suggestion.kind === "entity" ? suggestion.label : graphQuery.trim();
+    setGraphQuery(term);
     setSuggestionsOpen(false);
-    if (props.onSelectSuggestion) {
-      props.onSelectSuggestion(suggestion);
-      return;
-    }
-    props.onSearch?.(suggestion.label);
+    props.onSearch(term);
+    if (suggestion.kind === "chunk") props.onOpenChunk(suggestion.id);
+    if (suggestion.kind === "event") props.onOpenEvent(suggestion.id);
   }
 
   function revealSuggestion(suggestion: GraphSuggestion) {
@@ -1422,6 +1414,9 @@ function ProjectGraphCanvas(props: GraphProps) {
               onClick={props.onReturnFromEntity}><X size={14} /></button>
           </div>
         )}
+        {props.eventPageLoading && !props.initialLoading && <span className="rounded-md bg-background/95 px-2 py-1 text-xs text-muted-foreground" role="status">
+          {graphText(props.language, "正在更新事件…", "Updating events…")}
+        </span>}
         {sceneUnavailable && <span className="text-xs text-muted-foreground" role="status">
           {graphText(props.language, "当前设备无法使用 3D，已返回 2D。", "3D is unavailable on this device. Returned to 2D.")}
         </span>}
@@ -1695,17 +1690,20 @@ function GraphCanvasControls(props: {
               eventListButton.current?.focus();
             }}>
             <button ref={eventListButton} type="button" className="atlas-graph-page-counter"
-              aria-label={t("查看本批事件", "View events in this batch")}
+              disabled={props.loading} aria-label={t("查看本批事件", "View events in this batch")}
               title={t("查看本批事件", "View events in this batch")}
               aria-expanded={eventsOpen}
               onClick={() => setEventsOpen((open) => !open)}>
               <List size={13} aria-hidden="true" />
-              <span aria-live="polite">{page.page} / {pageCount}</span>
+              <span aria-live="polite">{t(page.total.toLocaleString() + " 个事件", page.total.toLocaleString() + " events")} · {page.page} / {pageCount}</span>
             </button>
             {eventsOpen && (
               <section className="atlas-graph-event-popover" aria-label={t("本批事件", "Events in this batch")}>
                 <div className="border-b border-border px-3 py-2">
-                  <div className="text-xs font-semibold text-foreground">{t("本批事件", "Events in this batch")}</div>
+                  <div className="flex items-center justify-between text-xs font-semibold text-foreground">
+                    {t("本批事件", "Events in this batch")}
+                    {pageCount > 1 && <PageNumber key={page.page} page={page.page} last={pageCount} turn={props.onPageChange} />}
+                  </div>
                   <div className="mt-1 text-[11px] text-muted-foreground">
                     {[props.entityLabel || props.query,
                       props.category === "" ? t("未分类", "Uncategorized") : props.category,
@@ -1713,7 +1711,7 @@ function GraphCanvasControls(props: {
                     ].filter(Boolean).join(" · ")}
                   </div>
                 </div>
-                <div className="max-h-[min(45dvh,18rem)] overflow-y-auto p-1">
+                <div key={page.page} className="max-h-[min(45dvh,18rem)] overflow-y-auto p-1">
                   {props.events.map((event) => (
                     <button key={event.id} type="button" className="atlas-graph-event-choice" disabled={props.loading}
                       data-graph-page-event={event.id}
@@ -1723,7 +1721,9 @@ function GraphCanvasControls(props: {
                       }}>
                       {event.matchField && <span className="mr-2 text-xs text-primary">
                         {matchLabel(event.matchField, props.language)}</span>}
-                      {event.title}
+                      <Highlight text={event.title} term={props.query ?? ""} />
+                      {event.matchedText && props.query && <span className="mt-1 block text-xs leading-5 text-muted-foreground">
+                        <Highlight text={event.matchedText} term={props.query} /></span>}
                     </button>
                   ))}
                   {props.events.length === 0 && <p className="px-2 py-3 text-xs text-muted-foreground">{t("没有匹配事件", "No matching events")}</p>}

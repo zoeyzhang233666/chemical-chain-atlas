@@ -4,7 +4,7 @@ export const matchFields = [
   "direct", "selectedChunk", "title", "entity", "keywords", "summary", "content", "heading", "chunk", "raw"
 ] as const;
 
-export function textSearch(term: string, param: "$3" | "$7") {
+export function textSearch(term: string, param: "$3" | "$4" | "$7") {
   const foldCase = /[a-z]/i.test(term);
   const subscript = /[0-9₀-₉]/u.test(term);
   // Fold the bound search term once. Translating every stored string is
@@ -31,13 +31,15 @@ export function textSearch(term: string, param: "$3" | "$7") {
       `when ${n} then ${field}`).join(" ")} end)`;
     return `substring(${body} from greatest(1, ${position(body)} - 46) for 196)`;
   }
-  return { rank, excerpt, has };
+  const snippet = (column: string) => `substring(${column} from greatest(1, ${position(column)} - 46) for 152)`;
+  return { rank, excerpt, has, snippet };
 }
 
 export type MentionQuery = {
   projectId?: string;
   documentId?: string;
   term: string;
-  kind?: "event" | "chunk";
+  kind?: "event" | "chunk" | "entity";
+  includeEntities?: boolean;
   page?: number;
 };

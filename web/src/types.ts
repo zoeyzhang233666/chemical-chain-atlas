@@ -104,7 +104,7 @@ export type MentionScope = {
 
 export type AtlasMention = {
   field: MatchField;
-  id: string; kind: "event" | "chunk"; title: string; snippet: string; project: string; document: string;
+  id: string; kind: "event" | "chunk" | "entity"; title: string; snippet: string; project: string; document: string;
 };
 
 export interface ChainAtlasEntityMatch {
@@ -177,6 +177,7 @@ export interface ProjectGraphEntityRecord {
 export type MatchField = "direct" | "selectedChunk" | "title" | "entity" | "keywords" | "summary" | "content" | "heading" | "chunk" | "raw";
 
 export interface ProjectGraphEventRecord {
+  matchedText?: string;
   matchField?: MatchField;
   id: string;
   sourceId: string;

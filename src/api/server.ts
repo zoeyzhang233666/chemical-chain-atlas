@@ -407,10 +407,22 @@ export function buildHttpServer() {
       term: z.string().trim().min(1).max(120).refine(term => !term.includes("\0")),
       projectId: z.guid().optional(),
       documentId: z.guid().optional(),
-      kind: z.enum(["event", "chunk"]).optional(),
+      kind: z.enum(["event", "chunk", "entity"]).optional(),
+      includeEntities: z.boolean().optional(),
       page: z.number().int().min(1).max(2_147_483_647).optional()
     }).parse(request.body);
     return webuiService.searchAtlasMentions(input);
+  });
+
+  app.post("/api/projects/:projectId/asset-page", async request => {
+    const { projectId } = z.object({ projectId: z.guid() }).parse(request.params);
+    const input = z.object({
+      documentId: z.guid().optional(),
+      kind: z.enum(["event", "chunk"]),
+      term: z.string().trim().max(120).refine(term => !term.includes("\0")),
+      page: z.number().int().min(1).max(2_147_483_647)
+    }).parse(request.body);
+    return webuiService.readAssetPage({ ...input, projectId });
   });
 
   app.post("/api/chain-atlas/topic-evidence", async request => {

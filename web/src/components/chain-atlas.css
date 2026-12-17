@@ -689,3 +689,16 @@ button.chain-atlas-row-main:hover .chain-atlas-node-label {
 .atlas-topic-links .atlas-path-link { color: var(--atlas-accent); }
 .atlas-topic-links .atlas-paths[open] { flex: 1 0 100%; }
 .chain-atlas-toolbar .chain-atlas-mentions { border-radius: 8px; padding-inline: 13px; }
+
+.atlas-references { width: min(744px, 94vw); max-height: 88dvh; }
+.atlas-reference-body { display: flex; flex-direction: column; padding: 18px 22px; height: min(84dvh, 820px); }
+.atlas-explorer-tabs button { display: inline-flex; align-items: center; gap: 5px; }
+.atlas-pane { min-height: 0; flex: 1; overflow: auto; overscroll-behavior: contain; }
+.atlas-pane > .atlas-paths { margin-bottom: 10px; }
+.mention-layout.atlas-original { height: 100%; padding: 0; }
+.mention-layout.atlas-search-results { min-height: 0; flex: 1; height: auto; padding: 0; gap: 0; }
+.atlas-search-results > :is(.mention-tabs, .mention-results, .mention-footer) { margin: 0 18px; }
+.atlas-search-results > .mention-footer { padding: 10px 0; }
+@media (min-width: 1200px) {
+  .atlas-references:has([data-sag-detail-drawer]) { margin-right: calc(440px + (100vw - 1184px) / 2); }
+}

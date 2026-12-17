@@ -1,6 +1,5 @@
-import type { MentionScope } from "../types";
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowUpRight, ChevronRight, FileSearch, X } from "lucide-react";
+import { ArrowUpRight, ChevronRight, X } from "lucide-react";
 import { useI18n } from "../i18n";
 import { normalizeAtlasSearch as clean } from "../lib/chain-atlas";
 import { loadTopicStats, topicCounts, type EvidenceDocument, type TopicStats } from "../lib/atlas-evidence";
@@ -23,7 +22,7 @@ function PathRow({ row, jump, preview }: { row: AtlasLocation; jump: Jump; previ
   </button>;
 }
 
-function TopicPaths({ title, jump }: { title: string; jump: Jump }) {
+export function TopicPaths({ title, jump }: { title: string; jump: Jump }) {
   const { t } = useI18n();
   const paths = topicPaths(title);
   const [open, setOpen] = useState(false);
@@ -34,9 +33,8 @@ function TopicPaths({ title, jump }: { title: string; jump: Jump }) {
   </details>;
 }
 
-export function AtlasTopics({ targets, projectId, complete, failed, onOpen, onSearchText, jump }: {
+export function AtlasTopics({ targets, projectId, complete, failed, onOpen, jump }: {
   targets: AtlasTarget[]; projectId?: string; complete: boolean; failed: boolean;
-  onSearchText: (scope: MentionScope) => void;
   onOpen: (target: AtlasTarget, document?: EvidenceDocument) => void; jump: Jump;
 }) {
   const { t } = useI18n();
@@ -103,11 +101,6 @@ export function AtlasTopics({ targets, projectId, complete, failed, onOpen, onSe
         </small>}
       </button>
       <div className="atlas-topic-links">
-        <button type="button" className="atlas-path-link" aria-haspopup="dialog"
-          aria-label={t("查看原文 " + hit.title, "Source text for " + hit.title)}
-          onClick={() => onSearchText({ term: hit.title, names: hit.names, projectId, document: selected })}>
-          <FileSearch size={13} />{t("查看原文", "Source text")}
-        </button>
         <TopicPaths title={hit.title} jump={jump} />
       </div>
     </div>)}

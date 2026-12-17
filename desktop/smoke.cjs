@@ -356,6 +356,24 @@ async function smoke(contents, origin, profile, mode) {
   const onlyBody = await api(graphPath + '?query=' + encodeURIComponent('正文专用词') + '&page=1');
   assert.deepEqual(onlyBody.graph.events.map(e => e.matchField), ['content']);
   assert.ok(onlyBody.graph.entities.some(item => item.name === '华东工厂'));
+  assert.ok(onlyBody.graph.events[0].matchedText.includes('正文专用词'));
+  const assetSearch = await api('/api/chain-atlas/mentions', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ projectId: project.id, term: '正文专用词', includeEntities: true })
+  });
+  assert.deepEqual(assetSearch.hits.map(hit => hit.id), [onlyBody.graph.events[0].id]);
+  const assetPage = (kind, term, page) => api('/api/projects/' + project.id + '/asset-page', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind, term, page })
+  });
+  const bodyPage = await assetPage('event','正文专用词',1);
+  assert.deepEqual(bodyPage.events.map(hit => hit.id), [onlyBody.graph.events[0].id]);
+  for (const kind of ['event','chunk']) {
+    const first = await assetPage(kind, 'mto', 1);
+    const last = await assetPage(kind, 'mto', Math.ceil(first.total / 10));
+    assert.equal(first[kind+'s'].length,10);
+    assert.equal(last[kind+'s'].length,first.total % 10 || 10);
+    assert(!first.hits.some(x => last.hits.some(y => y.id === x.id)));
+  }
   const mentionPage = (term, kind, page, documentId) => api('/api/chain-atlas/mentions', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ projectId: project.id, term, kind, page, documentId })
@@ -624,6 +642,28 @@ async function smoke(contents, origin, profile, mode) {
     .find(button => /^(显示全部|Show all)$/.test(button.textContent.trim())).click());
   assert.ok(await evaluate(() => [...document.querySelectorAll('[data-sag-entity-type-panel] input[type="checkbox"]')]
     .every(input => input.checked)), 'Show all did not check every event category');
+  const submitGraphQuery = query => evaluate(query => {
+    const field = document.querySelector('input[placeholder="搜索切片、实体或事件"], input[placeholder="Search chunks, entities or events"]');
+    if (!field) throw Error('Graph search missing');
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, query);
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+    field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  }, query);
+  await evaluate(() => [...document.querySelectorAll('[data-sag-entity-type-panel] button')]
+    .find(button => /^(清空|Clear)$/.test(button.textContent.trim())).click());
+  await submitGraphQuery('正文专用词');
+  await until(() => evaluate(id =>
+    [...document.querySelectorAll('.react-flow__node')].some(n => n.dataset.id === id) &&
+    [...document.querySelectorAll('[data-sag-entity-type-panel] input[type="checkbox"]')].every(c => c.checked),
+    onlyBody.graph.events[0].id), 'Event found only by content missing on 2D canvas after category change');
+  await until(async () => (await pageIds()).join() === onlyBody.graph.events[0].id &&
+    await evaluate(() => document.querySelector('[data-graph-page-event] mark')?.textContent === '正文专用词'),
+    'Content-only search did not show the matching text');
+  await evaluate(() => document.querySelector('.atlas-graph-page-counter').click());
+  await submitGraphQuery('');
+  await until(async () => (await pageIds()).join() === firstPageIds.join(), 'Clear search did not restore overview');
+  await evaluate(() => document.querySelector('.atlas-graph-page-counter').click());
+  console.log('Verified a content-only event on the 2D canvas and in the highlighted event list.');
   assert.ok(await graphModeButton('实体类型') || await graphModeButton('Entity types'), 'Left sidebar cannot switch to entity types');
   await evaluate(() => {
     window.__sagSmokeWebGL2 = Object.getOwnPropertyDescriptor(window, 'WebGL2RenderingContext');
@@ -646,17 +686,18 @@ async function smoke(contents, origin, profile, mode) {
     tab.click();
   });
   const checkPill = async () => {
-    await until(() => evaluate(() => Boolean(document.querySelector('.chain-atlas-tree .chain-atlas-subtopics'))),
+    await until(() => evaluate(() => Boolean(document.querySelector('.chain-atlas-tree .chain-atlas-match[data-subtopics]'))),
       'Missing subtopic pill');
     const title = await evaluate(() => {
-      const b=document.querySelector('.chain-atlas-tree .chain-atlas-subtopics');
+      const b=document.querySelector('.chain-atlas-tree .chain-atlas-match[data-subtopics]');
       const style=getComputedStyle(b);
-      if(style.cursor!=='pointer'||parseInt(style.borderRadius)<20||!Number(b.querySelector('.atlas-topic-count')?.textContent)) throw Error('Missing pill style or count');
+      if(style.cursor!=='pointer'||parseInt(style.borderRadius)<20||!Number(b.dataset.subtopics) || b.closest('.atlas-actions').querySelectorAll('button').length !== 1) throw Error('Missing pill style or count');
       const title=b.closest('.chain-atlas-row').querySelector('.chain-atlas-node-label').textContent;
       b.click();
       return title;
     });
     await until(()=>evaluate(title=>document.querySelector('dialog.atlas-references[open] h2')?.textContent===title,title),'Subtopic dialog did not open');
+    await evaluate(()=>document.querySelector('dialog.atlas-references[open] [data-tab="subtopics"]').click());
     await until(()=>evaluate(()=>Boolean(document.querySelector('dialog.atlas-references[open] .atlas-topic-card .atlas-evidence'))),
       'Packaged topic evidence was not available');
     await evaluate(()=>document.querySelector('dialog.atlas-references[open] button').click());
@@ -734,12 +775,15 @@ async function smoke(contents, origin, profile, mode) {
   await until(() => evaluate(() => {
     const row = document.querySelector('.chain-atlas-tree .chain-atlas-row[data-focused="true"]');
     const primary = row?.querySelector('.chain-atlas-row-main');
-    if (!primary || row.querySelector('.chain-atlas-match')) return false;
+    if (!primary || !row.querySelector('.chain-atlas-match:not([data-direct])')) return false;
     primary.click();
     return true;
   }), 'Unmatched application row could not expand');
   assert.equal(await evaluate(() => document.querySelectorAll('[data-sag-detail-drawer], .chain-atlas-unmatched').length), 0,
     'Expanding an unmatched row must not open a details drawer');
+  await until(() => enterAtlasSearch('正文专用词'), 'Cannot search the atlas by event text');
+  await until(() => evaluate(() => document.querySelector('.atlas-search-results .mention-result mark')?.textContent === '正文专用词'),
+    'Content-only event did not surface in atlas search');
   await until(() => enterAtlasSearch('A-26-2611-01'), 'Sulfuric acid search was unavailable');
   await until(() => evaluate(() => {
     const match = document.querySelector('.chain-atlas-results .chain-atlas-match');
@@ -747,30 +791,32 @@ async function smoke(contents, origin, profile, mode) {
     match.click();
     return true;
   }), 'The sulfuric acid classification did not match its library entity');
-  await until(() => evaluate(name => document.querySelector('[data-sag-detail-drawer] h2')?.textContent.trim() === name,
+  await until(() => evaluate(name => document.querySelector('dialog.atlas-references[open] h2')?.textContent.trim() === name,
     sulfuricAcidStandardName), 'The standard name did not resolve the imported English alias');
   {
     await until(() => evaluate(() => {
-      const button = Array.from(document.querySelectorAll('[data-sag-detail-drawer] button'))
+      const button = Array.from(document.querySelectorAll('dialog.atlas-references[open] button'))
         .find(item => /展开.*条原始记录|Expand.*original records/.test(item.textContent));
       if (!button) return false;
       button.click();
       return true;
     }), 'Aggregated detail did not offer original records');
-    await until(() => evaluate(name => document.querySelector('[data-sag-detail-drawer]')?.textContent.includes(name), sulfuricAcid),
+    await until(() => evaluate(name => document.querySelector('dialog.atlas-references[open]')?.textContent.includes(name), sulfuricAcid),
       'Aggregated detail did not preserve the imported alias');
     await until(() => evaluate(() => {
-      const category = document.querySelector('[data-sag-detail-drawer] button[title="应用"]');
+      const category = document.querySelector('dialog.atlas-references[open] button[title="应用"]');
       if (!category) return false;
       category.click();
       return true;
     }), 'Aggregated detail did not offer the imported event category');
     await until(() => evaluate(() => /关联事件（\d+\/\d+）|Related events \(\d+\/\d+\)/
-      .test(document.querySelector('[data-sag-detail-drawer]')?.textContent ?? '')), 'Event category filtering did not update the count');
+      .test(document.querySelector('dialog.atlas-references[open]')?.textContent ?? '')), 'Event category filtering did not update the count');
   }
-  await evaluate(() => Array.from(document.querySelectorAll('[data-sag-detail-drawer] button'))
-    .find(button => /^(关闭|Close)$/.test(button.textContent.trim()))?.click());
-  await until(() => evaluate(() => !document.querySelector('[data-sag-detail-drawer]')), 'Entity drawer did not close');
+  await evaluate(() => document.querySelector('dialog.atlas-references[open] [data-tab="original"]').click());
+  await until(() => evaluate(() => !!document.querySelector('dialog.atlas-references[open] .mention-results[aria-busy="false"]')), 'Inline source text did not load');
+  await evaluate(() => Array.from(document.querySelectorAll('dialog.atlas-references[open] button'))
+    .find(button => /^(关闭|Close)$/.test((button.getAttribute('aria-label') || button.textContent).trim()))?.click());
+  await until(() => evaluate(() => !document.querySelector('dialog.atlas-references[open]')), 'Entity drawer did not close');
   await evaluate(() => document.querySelectorAll('.chain-atlas-tabs button')[0].click());
   await until(() => evaluate(() => {
     const heading = document.querySelector('.chain-atlas-index-heading')?.textContent ?? '';
@@ -806,11 +852,13 @@ async function smoke(contents, origin, profile, mode) {
   assert.equal(stats.documents.length, new Set(gasBundle.events.map(e => e.documentId)).size);
   console.log('Packaged evidence counts and document deduplication passed.');
   await evaluate(() => document.querySelector('[aria-label="查看知识 天然气"], [aria-label="View knowledge 天然气"]')?.click());
-  await until(() => evaluate(() => document.querySelector('[data-sag-detail-drawer] h2')?.textContent.trim() === '天然气'),
+  await until(() => evaluate(() => document.querySelector('dialog.atlas-references[open] h2')?.textContent.trim() === '天然气'),
     'Natural gas material roles did not open their aggregated knowledge drawer');
-  await evaluate(() => Array.from(document.querySelectorAll('[data-sag-detail-drawer] button'))
-    .find(button => /^(关闭|Close)$/.test(button.textContent.trim()))?.click());
-  await until(() => evaluate(() => !document.querySelector('[data-sag-detail-drawer]')), 'Natural gas drawer did not close');
+  await evaluate(() => document.querySelector('dialog.atlas-references[open] [data-tab="original"]').click());
+  await until(() => evaluate(() => !!document.querySelector('dialog.atlas-references[open] .mention-results[aria-busy="false"]')), 'Inline source text did not load');
+  await evaluate(() => Array.from(document.querySelectorAll('dialog.atlas-references[open] button'))
+    .find(button => /^(关闭|Close)$/.test((button.getAttribute('aria-label') || button.textContent).trim()))?.click());
+  await until(() => evaluate(() => !document.querySelector('dialog.atlas-references[open]')), 'Natural gas drawer did not close');
   await until(() => enterAtlasSearch('74-85-1'), 'Source search was unavailable');
   await until(() => evaluate(() => {
     const row = Array.from(document.querySelectorAll('.chain-atlas-results .chain-atlas-row'))
@@ -830,7 +878,7 @@ async function smoke(contents, origin, profile, mode) {
     branchCount.click();
     return true;
   }), 'A matching entity blocked expansion from the rest of the row');
-  assert.equal(await evaluate(() => !!document.querySelector('[data-sag-detail-drawer]')), false,
+  assert.equal(await evaluate(() => !!document.querySelector('dialog.atlas-references[open]')), false,
     'Row expansion opened a drawer instead of expanding');
   await until(() => evaluate(() => {
     const match = document.querySelector('.chain-atlas-row[data-focused="true"] .chain-atlas-match');
@@ -839,7 +887,7 @@ async function smoke(contents, origin, profile, mode) {
     return true;
   }), 'No library entity matched the atlas node');
   await until(() => evaluate(entity =>
-    document.querySelector('[data-sag-detail-drawer] h2')?.textContent.trim() === entity,
+    document.querySelector('dialog.atlas-references[open] h2')?.textContent.trim() === entity,
     entity), 'Atlas entity did not open the library detail drawer');
   assert.equal(await evaluate(() =>
     document.querySelector('.chain-atlas-row[data-focused="true"] .chain-atlas-row-main')?.getAttribute('aria-expanded')), 'true',

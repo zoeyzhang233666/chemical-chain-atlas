@@ -1,4 +1,4 @@
-import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowDownRight,
   ArrowUpRight,
@@ -9,10 +9,8 @@ import {
   Database,
   Factory,
   FileSearch,
-  Layers,
   ListTree,
   Search,
-  Waypoints,
   X,
 } from "lucide-react";
 import { useI18n } from "../i18n";
@@ -26,13 +24,14 @@ import {
   type Chemical,
 } from "../lib/chain-atlas";
 import { atlasKeys, atlasTargetIndex, type AtlasTarget } from "../lib/atlas-matches.js";
-import type { MentionScope, ChainAtlasEntityMatch, SourceRecord } from "../types";
-import { AtlasTopics, DirectoryPaths } from "./AtlasExplorer";
-import { topicPaths, type AtlasLocation } from "../lib/atlas-paths";
+import type { AtlasMention, ChainAtlasEntityMatch, SourceRecord } from "../types";
+import { AtlasTopics, TopicPaths } from "./AtlasExplorer";
+import { TextLookup, TextResults } from "./MentionDialog";
+import { type AtlasLocation } from "../lib/atlas-paths";
 import type { EvidenceDocument } from "../lib/atlas-evidence";
 import "./chain-atlas.css";
 
-type ReferenceTab = "topics" | "subtopics";
+type ReferenceTab = "knowledge" | "topics" | "subtopics" | "original";
 
 const RESULT_LIMIT = 60;
 const MATCH_BATCH_SIZE = 400;
@@ -65,15 +64,14 @@ export type AtlasKnowledgeOpenInput = {
   projectId?: string;
 };
 
-export default function ChainAtlasWorkspace({
-  project,
-  onOpenKnowledge,
-  onSearchText,
-}: {
-  project: SourceRecord | null;
-  onSearchText: (scope: MentionScope) => void;
-  onOpenKnowledge: (input: AtlasKnowledgeOpenInput) => void;
-}) {
+interface Actions {
+  renderKnowledge: (input: AtlasKnowledgeOpenInput) => ReactNode;
+  onMention: (hit: AtlasMention) => void;
+  drawer: ReactNode;
+  closeDrawer: () => void;
+}
+
+export default function ChainAtlasWorkspace({ project, ...actions }: Actions & { project: SourceRecord | null }) {
   const { t } = useI18n();
   const [track, setTrack] = useState<ChainTrack>("source");
   const [selections, setSelections] = useState<Record<ChainTrack, TreeSelection>>(() => ({
@@ -82,8 +80,8 @@ export default function ChainAtlasWorkspace({
   }));
   const [query, setQuery] = useState("");
   const [resultPage, setResultPage] = useState(0);
-  const searchTerm = normalizeAtlasSearch(useDeferredValue(query));
-  const updatingResults = searchTerm !== normalizeAtlasSearch(query);
+  const [submitted, setSubmitted] = useState(0);
+  const searchTerm = normalizeAtlasSearch(query);
   const [scope, setScope] = useState<"library" | "project">(
     () => localStorage.getItem("sag:atlas:scope") === "library" ? "library" : "project"
   );
@@ -204,8 +202,7 @@ export default function ChainAtlasWorkspace({
 
   const index = useMemo(() => atlasTargetIndex(atlas.entries,
     lookup.projectId === projectId ? lookup.terms : new Map()), [atlas, lookup, projectId]);
-  const [browse, setBrowse] = useState<{ item: ChainNode; tab: ReferenceTab } | null>(null);
-  const [pathsFor, setPathsFor] = useState<string | null>(null);
+  const [browse, setBrowse] = useState<{ item: ChainNode } | null>(null);
   const directHits = useMemo(() => browse ? index.direct.get(browse.item.id) ?? [] : [], [index, browse]);
   const lowerHits = useMemo(() => browse ? [...(index.below.get(browse.item.id)?.values() ?? [])] : [], [index, browse]);
   const complete = lookup.projectId === projectId && terms.every(key => lookup.terms.has(key));
@@ -213,7 +210,6 @@ export default function ChainAtlasWorkspace({
 
   function jump({ track: destination, node }: AtlasLocation) {
     setBrowse(null);
-    setPathsFor(null);
     chooseTrack(destination);
     setSelections(current => ({ ...current, [destination]: {
       rootId: (node.parents[0] ?? node).id,
@@ -222,63 +218,19 @@ export default function ChainAtlasWorkspace({
     } }));
   }
 
-  function openTarget(target: AtlasTarget, document?: EvidenceDocument) {
-    setBrowse(null);
-    onOpenKnowledge({ names: target.names, chemical: target.chemical, title: target.title, projectId, document,
-      confirmedIds: target.literal ? [...target.entityIds] : undefined });
-  }
-
-  function renderMatchAction(item: ChainNode, showPaths = false) {
+  function renderMatchAction(item: ChainNode) {
     const matches = index.direct.get(item.id) ?? [];
-    const children = index.below.get(item.id)?.size ?? 0;
-    const single = matches.length === 1 && (item.chemical ||
-      normalizeAtlasSearch(item.label) === normalizeAtlasSearch(matches[0].title));
+    const children = index.below.get(item.id)?.size;
     const ready = lookup.projectId === projectId && atlasKeys(item).every(term => lookup.terms.has(term));
     if (!ready && !failed) return <span className="atlas-secondary">{t("查询中…", "Checking…")}</span>;
-    const locations = showPaths && single ? topicPaths(matches[0].title).length : 0;
-    return (
-      <div className="atlas-actions">
-        {locations > 1 && <button type="button" className="atlas-path-link" aria-haspopup="dialog"
-          onClick={() => setPathsFor(matches[0].title)}>
-          <Waypoints size={13} /> {t(locations + " 条路径", locations + " paths")}
-        </button>}
-        {single ? <button type="button" className="atlas-pill chain-atlas-match"
-          title={t(`已匹配实体「${matches[0].matched}」`, `Matched entity: ${matches[0].matched}`)}
-          onClick={() => openTarget(matches[0])}
-          aria-label={`${t("查看知识", "View knowledge")} ${item.label}`}>
-          <Database size={13} /><span>{t("查看知识", "View knowledge")}</span><ArrowUpRight size={15} />
-        </button> : null}
-        {!single && matches.length > 0 ? (
-          <button type="button" className="atlas-pill chain-atlas-topics" aria-haspopup="dialog"
-            aria-label={t(`${item.label}，分项知识 ${matches.length} 项`, `${item.label}, ${matches.length} topics`)}
-            title={t(`查看「${item.label}」的分项知识`, `Browse topics of ${item.label}`)} onClick={() => setBrowse({ item, tab: "topics" })}>
-            <Layers size={14} aria-hidden="true" />
-            <span>{t("分项知识", "Topics")}</span>
-            <span className="atlas-topic-count">{matches.length}</span>
-            <ArrowUpRight size={15} aria-hidden="true" />
-          </button>
-        ) : null}
-        {children > 0 ? (
-          <button type="button" className="atlas-pill chain-atlas-subtopics" aria-haspopup="dialog"
-            aria-label={t(`${item.label}，下级知识 ${children} 项`, `${item.label}, ${children} subtopics`)}
-            title={t(`查看「${item.label}」的下级知识`, `Browse subtopics of ${item.label}`)}
-            onClick={() => setBrowse({ item, tab: "subtopics" })}>
-            <ListTree size={14} aria-hidden="true" />
-            <span>{t("下级知识", "Subtopics")}</span>
-            <span className="atlas-topic-count">{children}</span>
-            <ArrowUpRight size={15} aria-hidden="true" />
-          </button>
-        ) : !matches.length && !complete && item.children.length > 0 && !failed ? (
-          <span className="atlas-secondary">{t("查询中…", "Checking…")}</span>
-        ) : null}
-        <button type="button" className="atlas-pill chain-atlas-mentions" aria-haspopup="dialog"
-          aria-label={t("查看原文 " + item.label, "Source text for " + item.label)}
-          onClick={() => onSearchText({ term: single ? matches[0].title : mentionTerm(item),
-            names: single ? matches[0].names : item.terms, projectId })}>
-          <FileSearch size={14} aria-hidden="true" />{t("查看原文", "Source text")}
-        </button>
-      </div>
-    );
+    return <div className="atlas-actions">
+      <button type="button" className="atlas-pill chain-atlas-match" aria-haspopup="dialog"
+        data-direct={matches.length || undefined} data-subtopics={children || undefined}
+        aria-label={t("查看知识 ", "View knowledge ") + item.label}
+        onClick={() => { actions.closeDrawer(); setBrowse({ item }); }}>
+        <BookOpen size={14} aria-hidden />{t("查看知识", "View knowledge")}
+      </button>
+    </div>;
   }
 
   function renderNode(item: ChainNode, searchResult: boolean) {
@@ -325,7 +277,7 @@ export default function ChainAtlasWorkspace({
               {rowContent}
             </button>
           ) : <span className="chain-atlas-row-main">{rowContent}</span>}
-          {renderMatchAction(item, searchResult)}
+          {renderMatchAction(item)}
         </div>
         {!searchResult && open && branch ? (
           <ul className="chain-atlas-children">{item.children.map(child => renderNode(child, false))}</ul>
@@ -334,83 +286,8 @@ export default function ChainAtlasWorkspace({
     );
   }
 
-  return (
-    <section className="chain-atlas" aria-labelledby="chain-atlas-title">
-      {pathsFor !== null && <DirectoryPaths title={pathsFor} jump={jump} close={() => setPathsFor(null)} />}
-      {browse ? <AtlasReferences key={browse.item.id} item={browse.item} projectId={projectId}
-        initial={browse.tab} jump={jump} matches={directHits} childrenHits={lowerHits}
-        failed={Boolean(failed)} complete={complete}
-        onClose={() => setBrowse(null)} onOpen={openTarget} onSearchText={onSearchText} /> : null}
-      <header className="chain-atlas-header">
-        <div>
-          <h1 id="chain-atlas-title">{t("产业链图谱", "Supply chain atlas")}</h1>
-          <p>{track === "source" ? t("从一次原料追踪生产路径", "Trace production from primary materials") :
-            t("沿行业分类查看化学品应用", "Explore chemical uses by industry")}</p>
-        </div>
-        <div className="chain-atlas-tabs" aria-label={t("图谱路线", "Atlas tracks")}>
-          <button type="button" aria-pressed={track === "source"} onClick={() => chooseTrack("source")}>
-            <ListTree size={17} /> {t("来源路径", "Source pathways")}
-          </button>
-          <button type="button" aria-pressed={track === "applications"} onClick={() => chooseTrack("applications")}>
-            <Factory size={17} /> {t("应用去向", "Industry applications")}
-          </button>
-        </div>
-      </header>
-
-      <div className="chain-atlas-layout">
-        <nav className="chain-atlas-index" aria-label={t("图谱目录", "Atlas index")}>
-          <div className="chain-atlas-index-heading">
-            <span>{track === "source" ? t("一次原料", "Primary materials") : t("行业门类", "Industry sectors")}</span>
-          </div>
-          <ul>
-            {atlas.roots.map(item => (
-              <li key={item.id}>
-                <button type="button" aria-current={!searchTerm && root?.id === item.id ? "true" : undefined}
-                  onClick={() => chooseRoot(item)}>
-                  <code>{item.code}</code>
-                  <span>{item.label}</span>
-                  <ChevronRight size={14} />
-                </button>
-              </li>
-            ))}
-          </ul>
-        </nav>
-
-        <div className="chain-atlas-content">
-          <div className="chain-atlas-toolbar">
-            <div className="chain-atlas-search">
-              <Search size={16} aria-hidden="true" />
-              <input value={query} type="search" aria-label={t("搜索图谱节点", "Search atlas nodes")}
-                placeholder={t("搜名称、CAS、编码，或按回车查原文", "Names, CAS, codes or Enter for text")}
-                maxLength={120}
-                onKeyDown={e => {
-                  if (!e.nativeEvent.isComposing && e.key === "Enter" && query.trim()) {
-                    e.preventDefault();
-                    onSearchText({ term: query.trim(), projectId });
-                  }
-                }}
-                onChange={event => { setQuery(event.target.value); setResultPage(0); content.current?.scrollTo(0, 0); }} />
-              {query ? <button type="button" onClick={() => { setQuery(""); }}
-                aria-label={t("清空搜索", "Clear search")}><X size={15} /></button> : null}
-            </div>
-            <button type="button" className="atlas-pill chain-atlas-mentions" aria-haspopup="dialog"
-              disabled={!query.trim()} onClick={() => onSearchText({ term: query.trim(), projectId })}>
-              <FileSearch size={15} />{t("查原文", "Search text")}
-            </button>
-            <label className="chain-atlas-scope">
-              <Database size={15} aria-hidden="true" />
-              <select aria-label={t("实体查询范围", "Entity lookup scope")}
-                value={projectId ? "project" : "library"}
-                onChange={event => { const next = event.target.value === "project" ? "project" : "library";
-                  setScope(next);
-                  localStorage.setItem("sag:atlas:scope", next); }}>
-                <option value="library">{t("全部知识库", "Entire library")}</option>
-                {project && !project.archivedAt ? <option value="project">{t("当前项目", "Current project")} · {project.name}</option> : null}
-              </select>
-            </label>
-          </div>
-
-          <div className="chain-atlas-scroll" ref={content} aria-busy={updatingResults} inert={updatingResults}>
+  const directory = (
+          <div className="chain-atlas-scroll" ref={content}>
             <div className="atlas-coverage" role="status">
               {failed ? t("部分匹配未完成", "Lookup incomplete") : complete ?
                 t(`共 ${atlas.entries.length} 个节点 · ${index.direct.size} 个命中名称或分项 · ${[...index.below.keys()].filter(k => !index.direct.has(k)).length} 个仅下级有知识`,
@@ -461,7 +338,7 @@ export default function ChainAtlasWorkspace({
             {searchTerm && !results.length ? (
               <div className="chain-atlas-empty">
                 <BookOpen size={25} />
-                <p>{t("当前路线未找到匹配节点。按回车可直接搜索事件和切片。", "No matching nodes. Press Enter to search events and chunks.")}</p>
+                <p>{t("当前路线未找到匹配节点，可切换至事件或原文切片。", "No matching nodes. Try events or source chunks.")}</p>
               </div>
             ) : (
               <ul className={searchTerm ? "chain-atlas-results" : "chain-atlas-tree"}>
@@ -469,52 +346,176 @@ export default function ChainAtlasWorkspace({
               </ul>
             )}
           </div>
+  );
+
+  return (
+    <section className="chain-atlas" aria-labelledby="chain-atlas-title">
+      {browse ? <AtlasReferences key={browse.item.id} item={browse.item} projectId={projectId}
+        jump={jump} matches={directHits} childrenHits={lowerHits} {...actions}
+        failed={Boolean(failed)} complete={complete} onClose={() => setBrowse(null)} /> : actions.drawer}
+      <header className="chain-atlas-header">
+        <div>
+          <h1 id="chain-atlas-title">{t("产业链图谱", "Supply chain atlas")}</h1>
+          <p>{track === "source" ? t("从一次原料追踪生产路径", "Trace production from primary materials") :
+            t("沿行业分类查看化学品应用", "Explore chemical uses by industry")}</p>
+        </div>
+        <div className="chain-atlas-tabs" aria-label={t("图谱路线", "Atlas tracks")}>
+          <button type="button" aria-pressed={track === "source"} onClick={() => chooseTrack("source")}>
+            <ListTree size={17} /> {t("来源路径", "Source pathways")}
+          </button>
+          <button type="button" aria-pressed={track === "applications"} onClick={() => chooseTrack("applications")}>
+            <Factory size={17} /> {t("应用去向", "Industry applications")}
+          </button>
+        </div>
+      </header>
+
+      <div className="chain-atlas-layout">
+        <nav className="chain-atlas-index" aria-label={t("图谱目录", "Atlas index")}>
+          <div className="chain-atlas-index-heading">
+            <span>{track === "source" ? t("一次原料", "Primary materials") : t("行业门类", "Industry sectors")}</span>
+          </div>
+          <ul>
+            {atlas.roots.map(item => (
+              <li key={item.id}>
+                <button type="button" aria-current={!searchTerm && root?.id === item.id ? "true" : undefined}
+                  onClick={() => chooseRoot(item)}>
+                  <code>{item.code}</code>
+                  <span>{item.label}</span>
+                  <ChevronRight size={14} />
+                </button>
+              </li>
+            ))}
+          </ul>
+        </nav>
+
+        <div className="chain-atlas-content">
+          <div className="chain-atlas-toolbar">
+            <div className="chain-atlas-search">
+              <Search size={16} aria-hidden="true" />
+              <input value={query} type="search" aria-label={t("搜索图谱节点", "Search atlas nodes")}
+                placeholder={t("搜名称、CAS、编码或原文", "Names, CAS, codes or source text")}
+                maxLength={120}
+                onKeyDown={e => {
+                  if (!e.nativeEvent.isComposing && e.key === "Enter" && query.trim()) {
+                    e.preventDefault();
+                    setSubmitted(n => n + 1);
+                  }
+                }}
+                onChange={event => { setSubmitted(0); setQuery(event.target.value); setResultPage(0); content.current?.scrollTo(0, 0); }} />
+              {query ? <button type="button" onClick={() => { setQuery(""); }}
+                aria-label={t("清空搜索", "Clear search")}><X size={15} /></button> : null}
+            </div>
+            <label className="chain-atlas-scope">
+              <Database size={15} aria-hidden="true" />
+              <select aria-label={t("检索范围", "Search scope")}
+                value={projectId ? "project" : "library"}
+                onChange={event => { const next = event.target.value === "project" ? "project" : "library";
+                  setScope(next);
+                  localStorage.setItem("sag:atlas:scope", next); }}>
+                <option value="library">{t("全部知识库", "Entire library")}</option>
+                {project && !project.archivedAt ? <option value="project">{t("当前项目", "Current project")} · {project.name}</option> : null}
+              </select>
+            </label>
+          </div>
+
+          {query.trim() ? <div className="mention-layout atlas-search-results">
+            <TextResults key={JSON.stringify([query.trim(), projectId, submitted, track])} term={query.trim()}
+              projectId={projectId} directory={{ count: searchTerm ? results.length : 0, content: directory }}
+              delay={submitted ? 0 : 320} textFirst={Boolean(submitted)} onOpen={actions.onMention} />
+          </div> : directory}
         </div>
       </div>
     </section>
   );
 }
 
-function AtlasReferences(props: {
+type Selection = { hit: AtlasTarget; document?: EvidenceDocument };
+
+function AtlasReferences(props: Actions & {
   item: ChainNode; projectId?: string; matches: AtlasTarget[]; childrenHits: AtlasTarget[];
-  initial: ReferenceTab; jump: (loc: AtlasLocation) => void; failed: boolean;
-  complete: boolean; onClose: () => void; onOpen: (hit: AtlasTarget, document?: EvidenceDocument) => void;
-  onSearchText: (scope: MentionScope) => void;
+  jump: (loc: AtlasLocation) => void; failed: boolean; complete: boolean; onClose: () => void;
 }) {
   const { item, projectId, matches, childrenHits } = props;
   const { t } = useI18n();
   const dialog = useRef<HTMLDialogElement>(null);
-  const [tab, setTab] = useState(props.initial);
-  const close = props.onClose;
+  const [child, setChild] = useState<Selection>();
+  const main = matches.find(hit => item.chemical || normalizeAtlasSearch(item.label) === normalizeAtlasSearch(hit.title));
+  const topics = useMemo(() => matches.filter(hit => hit !== main), [matches, main]);
+  const [chosen, setChosen] = useState<ReferenceTab>();
+  const tab = chosen ?? (main ? "knowledge" : topics.length ? "topics" : childrenHits.length ? "subtopics" : "original");
+  const [childTab, setChildTab] = useState<ReferenceTab>("knowledge");
+  const [visited, setVisited] = useState<Set<ReferenceTab>>(() => new Set([tab]));
+  const [childOriginal, setChildOriginal] = useState(false);
+  function close() { props.closeDrawer(); props.onClose(); }
+  function back() {
+    if (props.drawer) props.closeDrawer();
+    else if (child) setChild(undefined);
+    else close();
+  }
+  function open(hit: AtlasTarget, document?: EvidenceDocument) {
+    setChild({ hit, document }); setChildTab("knowledge"); setChildOriginal(false);
+  }
+  function select(next: ReferenceTab) {
+    if (child) {
+      setChildTab(next);
+      if (next === "original") setChildOriginal(true);
+    } else {
+      setVisited(current => new Set([...current, tab, next]));
+      setChosen(next);
+    }
+  }
   useEffect(() => {
     const el = dialog.current!;
     el.showModal();
     return () => el.close();
   }, []);
+  function knowledge(hit: AtlasTarget, document?: EvidenceDocument) {
+    return props.renderKnowledge({ names: hit.names, chemical: hit.chemical, title: hit.title, projectId, document,
+      confirmedIds: hit.literal ? [...hit.entityIds] : undefined });
+  }
+  function original(hit?: AtlasTarget, document?: EvidenceDocument) {
+    return <div className="mention-layout atlas-original">
+      <TextLookup scope={{ term: hit?.title ?? mentionTerm(item), names: hit?.names ?? item.terms, projectId, document }}
+        onOpen={props.onMention} />
+    </div>;
+  }
+  const current = child ? childTab : tab;
+  function option(id: ReferenceTab, label: string, count?: number) {
+    return <button type="button" data-tab={id} aria-pressed={current === id} onClick={() => select(id)}>
+      {id === "original" && <FileSearch size={14} />}{label}{count ? " · " + count : ""}
+    </button>;
+  }
+  const listProps = { projectId, complete: props.complete, failed: props.failed, jump: props.jump, onOpen: open };
+  const title = child?.hit.title ?? main?.title ?? item.label;
   return <dialog ref={dialog} className="atlas-references" aria-labelledby="atlas-reference-title"
-    onCancel={close} onClick={e => { if (e.target === dialog.current) close(); }}>
-    <div className="flex max-h-[78vh] flex-col p-5">
-      <div className="flex items-start justify-between gap-3">
-        <h2 className="text-base font-semibold" id="atlas-reference-title">{item.label}</h2>
+    onCancel={e => { e.preventDefault(); back(); }} onClick={e => { if (e.target === dialog.current) back(); }}>
+    <div className="atlas-reference-body">
+      <div className="flex items-center justify-between gap-3">
+        {child && <button type="button" className="shrink-0 text-xs text-primary" onClick={back}>{t("‹ 返回列表", "‹ Back to list")}</button>}
+        <h2 className="min-w-0 flex-1 truncate text-base font-semibold" id="atlas-reference-title" title={title}>{title}</h2>
         <button type="button" aria-label={t("关闭", "Close")} onClick={close}><X size={18} /></button>
       </div>
+      {child?.document && <small className="truncate text-muted-foreground">{child.document.title}</small>}
       <div className="atlas-explorer-tabs">
-        {matches.length > 0 && <button aria-pressed={tab === "topics"} onClick={() => setTab("topics")}>
-          {t("分项知识", "Topics")} · {matches.length}
-        </button>}
-        {childrenHits.length > 0 && <button aria-pressed={tab === "subtopics"} onClick={() => setTab("subtopics")}>
-          {t("下级知识", "Subtopics")} · {childrenHits.length}
-        </button>}
-        <button className="inline-flex items-center gap-1" aria-haspopup="dialog"
-          onClick={() => props.onSearchText({ term: mentionTerm(item), names: item.terms, projectId })}>
-          <FileSearch size={14} />{t("查看原文", "Source text")}
-        </button>
+        {(child || main) && option("knowledge", t("本级知识", "Knowledge"))}
+        {!child && topics.length > 0 && option("topics", t("分项知识", "Topics"), topics.length)}
+        {!child && childrenHits.length > 0 && option("subtopics", t("下级知识", "Subtopics"), childrenHits.length)}
+        {option("original", t("查看原文", "Source text"))}
       </div>
-      <div className="min-h-0 overflow-y-auto pr-1" key={tab}>
-        <AtlasTopics targets={tab === "topics" ? matches : childrenHits} projectId={projectId}
-          complete={props.complete} failed={props.failed} jump={props.jump} onOpen={props.onOpen}
-          onSearchText={props.onSearchText} />
-      </div>
+      {main && (visited.has("knowledge") || tab === "knowledge") && <div className="atlas-pane" hidden={!!child || tab !== "knowledge"}>
+        <TopicPaths title={main.title} jump={props.jump} />
+        {knowledge(main)}
+      </div>}
+      {(visited.has("topics") || tab === "topics") && <div className="atlas-pane" hidden={!!child || tab !== "topics"}>
+        <AtlasTopics {...listProps} targets={topics} />
+      </div>}
+      {(visited.has("subtopics") || tab === "subtopics") && <div className="atlas-pane" hidden={!!child || tab !== "subtopics"}>
+        <AtlasTopics {...listProps} targets={childrenHits} />
+      </div>}
+      {(visited.has("original") || tab === "original") && <div className="atlas-pane" hidden={!!child || tab !== "original"}>{original(main)}</div>}
+      {child && <div className="atlas-pane" hidden={childTab !== "knowledge"}>{knowledge(child.hit, child.document)}</div>}
+      {child && childOriginal && <div className="atlas-pane" hidden={childTab !== "original"}>{original(child.hit, child.document)}</div>}
     </div>
+    {props.drawer}
   </dialog>;
 }

@@ -1,4 +1,5 @@
-import { MentionDialog } from "./components/MentionDialog";
+import type { AtlasKnowledgeOpenInput } from "./components/ChainAtlasWorkspace";
+import { MentionDialog, TextResults, Highlight } from "./components/MentionDialog";
 import {
   lazy,
   startTransition,
@@ -21,7 +22,6 @@ import {
   ChevronLeft,
   ChevronRight,
   FileText,
-  FileSearch,
   Folder,
   FolderOpen,
   ListTree,
@@ -65,6 +65,7 @@ import type {
   McpToolCallRecord,
   ManualImportFormat,
   MentionScope,
+  AtlasMention,
   ModelCallLogRecord,
   ProjectGraphRecord,
   ProjectGraphEventFilter,
@@ -100,19 +101,6 @@ type DatabaseView = "atlas" | "documents" | "graph";
 type WorkspaceTab = DatabaseView | "mcp";
 type WorkspaceView = WorkspaceTab | "settings";
 type ResultView = "overview" | "chunks" | "events" | "entities" | "search";
-type ProjectAssetDataKind = "chunks" | "events" | "entities";
-type ProjectAssetDataLoadStatus = "idle" | "loading" | "loaded";
-type ProjectAssetDataStatus = Record<ProjectAssetDataKind, ProjectAssetDataLoadStatus>;
-const PROJECT_ASSET_DATA_KINDS: ProjectAssetDataKind[] = [
-  "chunks",
-  "events",
-  "entities",
-];
-const EMPTY_PROJECT_ASSET_DATA_STATUS: ProjectAssetDataStatus = {
-  chunks: "idle",
-  events: "idle",
-  entities: "idle",
-};
 type ExportSplitMode = "none" | "documents" | "size";
 type ExportProfile = "simple" | "full";
 type KnowledgeAssetEntityScope = "document" | "project";
@@ -144,8 +132,6 @@ type DetailDrawer =
       sameNameDetails?: EntityDetailRecord[];
       chemical?: Chemical;
       aggregateMode?: boolean;
-      atlasTitle?: string;
-      textScope?: MentionScope;
     }
   | { type: "citation"; citation: AnswerCitation }
   | { type: "chunk"; detail: ChunkDrawerDetail }
@@ -242,14 +228,9 @@ function AppShell() {
   const projectWorkspaceLoadSeqRef = useRef(0);
   const projectGraphLoadSeqRef = useRef(0);
   const projectGraphLoadKeyRef = useRef("");
-  const [chunks, setChunks] = useState<ChunkRecord[]>([]);
-  const [events, setEvents] = useState<EventRecord[]>([]);
   const [entities, setEntities] = useState<EntityRecord[]>([]);
-  const [projectChunks, setProjectChunks] = useState<ChunkRecord[]>([]);
-  const [projectEvents, setProjectEvents] = useState<EventRecord[]>([]);
   const [projectEntities, setProjectEntities] = useState<EntityRecord[]>([]);
-  const [projectAssetDataStatus, setProjectAssetDataStatus] =
-    useState<ProjectAssetDataStatus>(() => ({ ...EMPTY_PROJECT_ASSET_DATA_STATUS }));
+  const [projectEntityStatus, setProjectEntityStatus] = useState<"idle" | "loading" | "loaded">("idle");
   const [projectGraphStatus, setProjectGraphStatus] = useState<
     "idle" | "loading" | "loaded" | "error"
   >("idle");
@@ -266,7 +247,7 @@ function AppShell() {
   const [resultView, setResultView] = useState<ResultView>("overview");
   const [drawer, setDrawer] = useState<DetailDrawer>(null);
   const [textSearch, setTextSearch] = useState<{
-    scope: MentionScope; origin: DetailDrawer; history: LoadedDetailDrawer[];
+    scope: MentionScope;
   } | null>(null);
   const [drawerHistory, setDrawerHistory] = useState<LoadedDetailDrawer[]>([]);
   const drawerRequest = useRef<AbortController | null>(null);
@@ -279,11 +260,6 @@ function AppShell() {
   const [uploadJobs, setUploadJobs] = useState<UploadJobRecord[]>([]);
   const [isUploadQueueExpanded, setIsUploadQueueExpanded] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
-  const [assetSearch, setAssetSearch] = useState<{
-    projectId: string; query: string; matches: ProjectGraphSuggestionRecord[];
-  } | null>(null);
-  const [isSearching, setIsSearching] = useState(false);
-  const searchSequence = useRef(0);
   const [leftRailWidth, setLeftRailWidth] = useState(() =>
     loadStoredNumber(
       LEFT_RAIL_WIDTH_STORAGE_KEY,
@@ -348,9 +324,7 @@ function AppShell() {
     setGraphEventFilter(ALL_GRAPH_EVENT_TYPES);
     setGraphEntityScope(null);
     setGraphEventPage(1);
-    setAssetSearch(null);
-    searchSequence.current += 1;
-    setIsSearching(false);
+    setSearchQuery("");
   }, [selectedProjectId]);
 
   useEffect(() => {
@@ -382,10 +356,8 @@ function AppShell() {
 
       setProjectStats(null);
       setProjectGraph(null);
-      setProjectChunks([]);
-      setProjectEvents([]);
       setProjectEntities([]);
-      setProjectAssetDataStatus({ ...EMPTY_PROJECT_ASSET_DATA_STATUS });
+      setProjectEntityStatus("idle");
       setProjectGraphStatus("idle");
       return;
     }
@@ -394,12 +366,10 @@ function AppShell() {
 
   // The overview needs only counts. Load a single detail tab if it is visible.
   useEffect(() => {
-    setChunks([]);
-    setEvents([]);
     setEntities([]);
     setDocumentStats(null);
     setIsDocumentLoading(false);
-    if (!selectedDocument || !knowledgeAssetsVisible || resultView === "search" ||
+    if (!selectedDocument || !knowledgeAssetsVisible || (resultView !== "overview" && resultView !== "entities") ||
         (resultView !== "overview" && assetScope === "project")) return;
     const { id } = selectedDocument;
     const controller = new AbortController();
@@ -409,12 +379,6 @@ function AppShell() {
       if (resultView === "overview") {
         const { stats } = await api.getDocumentStats(id, signal);
         if (!signal.aborted) setDocumentStats(stats);
-      } else if (resultView === "chunks") {
-        const { chunks } = await api.listChunks(id, signal);
-        if (!signal.aborted) setChunks(chunks);
-      } else if (resultView === "events") {
-        const { events } = await api.listEvents(id, signal);
-        if (!signal.aborted) setEvents(events);
       } else if (resultView === "entities") {
         const { entities } = await api.listEntities(id, signal);
         if (!signal.aborted) setEntities(entities);
@@ -509,15 +473,13 @@ function AppShell() {
     try {
       setError("");
       setProjectGraph(null);
-      setProjectChunks([]);
-      setProjectEvents([]);
       setProjectEntities([]);
-      setProjectAssetDataStatus({ ...EMPTY_PROJECT_ASSET_DATA_STATUS });
+      setProjectEntityStatus("idle");
       setProjectGraphStatus("idle");
       const { documents: loadedDocuments } = await api.listDocuments(projectId, includeArchived);
       if (projectWorkspaceLoadSeqRef.current !== loadSeq) return;
       setDocuments(loadedDocuments);
-      setAssetSearch(null);
+
 
       setSelectedDocumentId(current =>
         loadedDocuments.some(item => item.id === current) ? current : loadedDocuments[0]?.id ?? "");
@@ -595,6 +557,7 @@ function AppShell() {
   }
 
   function searchProjectGraph(query: string) {
+    setGraphEventFilter(ALL_GRAPH_EVENT_TYPES);
     setGraphEntityScope(null);
     setGraphEventPage(1);
     const trimmedQuery = query.trim();
@@ -629,114 +592,21 @@ function AppShell() {
     [selectedProjectId],
   );
 
-  const selectProjectGraphSuggestion = useCallback(
-    (suggestion: ProjectGraphSuggestionRecord) => {
-      setGraphEntityScope(null);
-      setGraphEventPage(1);
-      const entityIds =
-        suggestion.kind === "entity"
-          ? uniqueStrings(
-              suggestion.entityIds?.length
-                ? suggestion.entityIds
-                : [suggestion.id],
-            )
-          : [];
-      const eventIds = suggestion.kind === "event" ? [suggestion.id] : [];
-      const chunkIds = suggestion.kind === "chunk" ? [suggestion.id] : [];
-      const entityName =
-        suggestion.kind === "entity"
-          ? suggestion.normalizedEntityName?.trim() || undefined
-          : undefined;
-      const key = [
-        "graph-suggestion",
-        suggestion.kind,
-        entityName ?? suggestion.id,
-        ...entityIds,
-      ].join(":");
-      setGraphFocus({
-        key,
-        query: suggestion.label,
-        chunkIds,
-        eventIds,
-        entityIds,
-        entityName,
-        primaryEntityId:
-          suggestion.kind === "entity" ? suggestion.id : undefined,
-      });
-    },
-    [],
-  );
-
-  async function ensureProjectAssetDataLoaded(
-    kind: ProjectAssetDataKind | "all" | null = "all",
-    force = false,
-  ) {
+  async function ensureProjectEntitiesLoaded(force = false) {
     const projectId = selectedProjectId;
-    if (!projectId || !kind) return;
-    const kinds = kind === "all" ? PROJECT_ASSET_DATA_KINDS : [kind];
-    const pendingKinds = force
-      ? kinds
-      : kinds.filter((assetKind) => {
-          const status = projectAssetDataStatus[assetKind];
-          return status !== "loading" && status !== "loaded";
-        });
-    if (pendingKinds.length === 0) return;
-
-    const projectLoadSeq = projectWorkspaceLoadSeqRef.current;
-    setProjectAssetDataStatus((current) => {
-      const next = { ...current };
-      for (const assetKind of pendingKinds) {
-        next[assetKind] = "loading";
-      }
-      return next;
-    });
-
-    const loadErrors: string[] = [];
-    await Promise.all(
-      pendingKinds.map(async (assetKind) => {
-        try {
-          if (assetKind === "chunks") {
-            const response = await api.listProjectChunks(projectId);
-            if (projectWorkspaceLoadSeqRef.current !== projectLoadSeq) return;
-            setProjectChunks(response.chunks);
-          } else if (assetKind === "events") {
-            const response = await api.listProjectEvents(projectId);
-            if (projectWorkspaceLoadSeqRef.current !== projectLoadSeq) return;
-            setProjectEvents(response.events);
-          } else {
-            const response = await api.listProjectEntities(projectId);
-            if (projectWorkspaceLoadSeqRef.current !== projectLoadSeq) return;
-            setProjectEntities(response.entities);
-          }
-          setProjectAssetDataStatus((current) => ({
-            ...current,
-            [assetKind]: "loaded",
-          }));
-        } catch (err) {
-          if (projectWorkspaceLoadSeqRef.current !== projectLoadSeq) return;
-          loadErrors.push(getErrorMessage(err));
-          if (assetKind === "chunks") {
-            setProjectChunks([]);
-          } else if (assetKind === "events") {
-            setProjectEvents([]);
-          } else {
-            setProjectEntities([]);
-          }
-          setProjectAssetDataStatus((current) => ({
-            ...current,
-            [assetKind]: "idle",
-          }));
-        }
-      }),
-    );
-
-    if (loadErrors.length > 0) {
-      setError(
-        t(
-          `部分项目知识资产加载失败：${loadErrors[0]}`,
-          `Some project knowledge assets failed to load: ${loadErrors[0]}`,
-        ),
-      );
+    if (!projectId || (!force && projectEntityStatus !== "idle")) return;
+    const seq = projectWorkspaceLoadSeqRef.current;
+    setProjectEntityStatus("loading");
+    try {
+      const response = await api.listProjectEntities(projectId);
+      if (seq !== projectWorkspaceLoadSeqRef.current) return;
+      setProjectEntities(response.entities);
+      setProjectEntityStatus("loaded");
+    } catch (err) {
+      if (seq !== projectWorkspaceLoadSeqRef.current) return;
+      setProjectEntities([]);
+      setProjectEntityStatus("idle");
+      setError(getErrorMessage(err));
     }
   }
 
@@ -746,14 +616,7 @@ function AppShell() {
       if (projectId) {
         if (knowledgeAssetsVisible) setProjectStats((await api.getProjectStats(projectId)).stats);
 
-        const loadedKinds = PROJECT_ASSET_DATA_KINDS.filter(
-          (assetKind) => projectAssetDataStatus[assetKind] === "loaded",
-        );
-        await Promise.all(
-          loadedKinds.map((assetKind) =>
-            ensureProjectAssetDataLoaded(assetKind, true),
-          ),
-        );
+        if (projectEntityStatus === "loaded") await ensureProjectEntitiesLoaded(true);
         if (projectGraphStatus === "loaded" || workspaceView === "graph") {
           await ensureProjectGraphLoaded(true);
         }
@@ -1042,22 +905,6 @@ function AppShell() {
     }
   }
 
-  async function runSearch() {
-    const query = searchQuery.trim();
-    if (!selectedProjectId || !query) return;
-    const projectId = selectedProjectId;
-    const sequence = ++searchSequence.current;
-    setIsSearching(true);
-    try {
-      const { matches } = await api.searchKnowledge({ query, projectId });
-      if (searchSequence.current === sequence) setAssetSearch({ projectId, query, matches });
-    } catch (err) {
-      if (searchSequence.current === sequence) setError(getErrorMessage(err));
-    } finally {
-      if (searchSequence.current === sequence) setIsSearching(false);
-    }
-  }
-
   function rememberCurrentDrawerForBackNavigation(currentDrawer: DetailDrawer) {
     if (!currentDrawer || currentDrawer.type === "pending") return;
     setDrawerHistory((history) => [...history, currentDrawer].slice(-20));
@@ -1071,14 +918,12 @@ function AppShell() {
   }, []);
 
   function showTextSearch(scope: MentionScope) {
-    setTextSearch({ scope, origin: drawer?.type === "entity" && drawer.textScope ? drawer : null, history: drawerHistory });
+    setTextSearch({ scope });
     closeDetailDrawer();
   }
 
   function dismissTextSearch() {
-    drawerRequest.current?.abort();
-    setDrawer(textSearch?.origin ?? null);
-    setDrawerHistory(textSearch?.origin ? textSearch.history : []);
+    closeDetailDrawer();
     setTextSearch(null);
   }
 
@@ -1218,76 +1063,13 @@ function AppShell() {
     }
   }
 
-  async function openAtlasKnowledge(input: {
-    confirmedIds?: string[];
-    document?: { id: string; title: string };
-    names: string[];
-    title: string;
-    chemical?: Chemical;
-    projectId?: string;
-  }) {
-    const request = beginDrawerLoad("entity", input.title);
-    try {
-      const chemical = input.chemical;
-      // A second, case-folded name lookup could expand a literal formula
-      // or grade to unrelated records. Reuse the exact project-scoped IDs.
-      const bundle = input.confirmedIds
-        ? await api.getEntitiesKnowledgeBundle(input.confirmedIds, request.signal)
-        : chemical ? await api.getChemicalKnowledgeBundle({
-            terms: chemicalIdentityTerms(chemical), chemicalName: chemical.name,
-            cas: chemical.cas, projectId: input.projectId
-          }, request.signal)
-        : await api.getAtlasKnowledgeByNames(input.names, input.projectId, request.signal);
-      if (request.signal.aborted) return;
-      const events = input.document
-        ? bundle.events.filter(event => (event.documentId ?? event.document?.id) === input.document!.id)
-        : bundle.events;
-      if (bundle.entities.length === 0 || (input.document && !events.length)) {
-        throw new Error(t("没有可打开的知识记录", "No knowledge records to open"));
-      }
-      const primary =
-        pickPrimaryKnowledgeEntity(bundle.entities) ??
-        bundle.entities[0];
-      const detail: EntityDetailRecord = {
-        entity: {
-          ...primary,
-          eventCount: primary.eventCount,
-        },
-        events,
-      };
-      const sameNameDetails = bundle.entities
-        .filter((entity) => entity.id !== primary.id)
-        .map((entity) => ({
-          entity: {
-            ...entity,
-            eventCount: entity.eventCount,
-          },
-          events: [],
-        }));
-      finishDrawerLoad(request, {
-        type: "entity",
-        detail,
-        sameNameDetails:
-          sameNameDetails.length > 0 ? sameNameDetails : undefined,
-        chemical,
-        aggregateMode: true,
-        textScope: { term: input.title, names: input.names, projectId: input.projectId, document: input.document },
-        atlasTitle: input.document ? input.title + " · " + input.document.title : input.title,
-      });
-      focusGraphDrawerNode(primary.id, request.signal);
-    } catch (err) {
-      failDrawerLoad(request, err);
-    }
-  }
-
   async function openChunkDetail(
     chunkId: string,
     options?: { pushHistory?: boolean },
   ) {
     drawerRequest.current?.abort();
     const previousDrawer = drawer;
-    const graphChunk = projectGraph?.chunks.find((item) => item.id === chunkId);
-    const localChunk = graphChunk ?? chunks.find((item) => item.id === chunkId);
+    const localChunk = projectGraph?.chunks.find((item) => item.id === chunkId);
     const baseCitation: AnswerCitation = {
       index: localChunk?.rank ?? 0,
       chunkId,
@@ -1449,7 +1231,6 @@ function AppShell() {
   const drawerPanel = drawer ? (
         <DetailDrawer
           drawer={drawer}
-          onSearchText={showTextSearch}
           canGoBack={Boolean(textSearch) || drawerHistory.length > 0}
           onBack={drawerHistory.length ? goBackDetailDrawer : closeDetailDrawer}
           onClose={closeDetailDrawer}
@@ -1617,21 +1398,16 @@ function AppShell() {
                 entityScope={assetScope}
                 onScopeChange={setAssetScope}
                 deleting={Boolean(deletion)}
-                chunks={chunks}
-                events={events}
                 entities={entities}
-                projectChunks={projectChunks}
-                projectEvents={projectEvents}
                 projectEntities={projectEntities}
                 projectStats={projectStats}
-                isProjectAssetDataLoading={isAnyProjectAssetDataLoading(projectAssetDataStatus)}
+                isProjectAssetDataLoading={projectEntityStatus === "loading"}
                 resultView={resultView}
                 showArchivedDocuments={showArchivedDocuments}
                 uploadJobs={uploadJobs}
                 isUploadQueueExpanded={isUploadQueueExpanded}
                 searchQuery={searchQuery}
-                searchResult={assetSearch?.projectId === selectedProjectId ? assetSearch : null}
-                isSearching={isSearching}
+                revision={documentRevision}
                 onImportStructured={handleStructuredImport}
                 onImportStructuredFile={handleStructuredImportFile}
                 onExportProject={(format, profile, split, maxBytes) =>
@@ -1647,13 +1423,10 @@ function AppShell() {
                 }
                 onDeleteDocuments={items => void permanentlyDeleteDocuments(items)}
                 onSetResultView={setResultView}
-                onEnsureProjectAssetData={(view) =>
-                  void ensureProjectAssetDataLoaded(projectAssetKindForView(view))
-                }
+                onEnsureProjectEntities={() => void ensureProjectEntitiesLoaded()}
                 onToggleArchivedDocuments={setShowArchivedDocuments}
                 onSearchQueryChange={setSearchQuery}
                 onOpenChunk={(chunkId) => void openChunkDetail(chunkId)}
-                onSearch={() => void runSearch()}
                 onOpenEvent={(eventId) => void openEventDetail(eventId)}
                 onOpenEntity={(entityId) => void openEntityDetail(entityId)}
                 onUpdateChunk={(chunkId, input) =>
@@ -1685,7 +1458,6 @@ function AppShell() {
                 onSearch={searchProjectGraph}
                 onSearchText={term => showTextSearch({ term, projectId: selectedProjectId })}
                 onRequestSuggestions={requestProjectGraphSuggestions}
-                onSelectSuggestion={selectProjectGraphSuggestion}
                 onOpenChunk={(chunkId) => void openChunkDetail(chunkId)}
                 onOpenEvent={(eventId) => void openEventDetail(eventId)}
                 onOpenEntity={(entityId) => void openEntityDetail(entityId)}
@@ -1695,8 +1467,10 @@ function AppShell() {
                 <ChainAtlasWorkspace
                   key={atlasRevision}
                   project={selectedProject}
-                  onOpenKnowledge={(input) => void openAtlasKnowledge(input)}
-                  onSearchText={showTextSearch}
+                  drawer={drawerPanel} closeDrawer={closeDetailDrawer}
+                  onMention={hit => hit.kind === "event" ? void openEventDetail(hit.id) : void openChunkDetail(hit.id)}
+                  renderKnowledge={input => <AtlasKnowledgePanel input={input} onEvent={id => void openEventDetail(id)}
+                    onEntity={id => void openEntityDetail(id, { aggregate: false })} />}
                 />
               </Suspense>
             ) : (
@@ -1711,7 +1485,7 @@ function AppShell() {
         onOpen={hit => {
           if (hit.kind === "event") void openEventDetail(hit.id);
           else void openChunkDetail(hit.id);
-        }}>{drawerPanel}</MentionDialog> : drawerPanel}
+        }}>{drawerPanel}</MentionDialog> : workspaceView === "atlas" ? null : drawerPanel}
     </div>
   );
 }
@@ -2270,11 +2044,7 @@ function ProjectDocumentsWorkspace(props: {
   documents: DocumentRecord[];
   selectedDocumentId: string;
   selectedDocument: DocumentRecord | null;
-  chunks: ChunkRecord[];
-  events: EventRecord[];
   entities: EntityRecord[];
-  projectChunks: ChunkRecord[];
-  projectEvents: EventRecord[];
   projectEntities: EntityRecord[];
   projectStats: ProjectStatsRecord | null;
   isProjectAssetDataLoading: boolean;
@@ -2283,8 +2053,7 @@ function ProjectDocumentsWorkspace(props: {
   uploadJobs: UploadJobRecord[];
   isUploadQueueExpanded: boolean;
   searchQuery: string;
-  searchResult: { query: string; matches: ProjectGraphSuggestionRecord[] } | null;
-  isSearching: boolean;
+  revision: number;
   onImportStructured: (input: {
     title?: string;
     fileName?: string;
@@ -2316,10 +2085,9 @@ function ProjectDocumentsWorkspace(props: {
   entityScope: KnowledgeAssetEntityScope;
   onScopeChange: (scope: KnowledgeAssetEntityScope) => void;
   onSetResultView: (view: ResultView) => void;
-  onEnsureProjectAssetData: (view: ResultView) => void;
+  onEnsureProjectEntities: () => void;
   onToggleArchivedDocuments: (value: boolean) => void;
   onSearchQueryChange: (value: string) => void;
-  onSearch: () => void;
   onOpenChunk: (chunkId: string) => void;
   onOpenEvent: (eventId: string) => void;
   onOpenEntity: (entityId: string) => void;
@@ -2345,6 +2113,8 @@ function ProjectDocumentsWorkspace(props: {
 }) {
   const { language, t } = useI18n();
   const [resultTitleQuery, setResultTitleQuery] = useState("");
+  const [textScope, setTextScope] = useState<KnowledgeAssetEntityScope>("project");
+  useEffect(() => setTextScope("project"), [props.project?.id]);
   const [resultPage, setResultPage] = useState(1);
   const [renameTarget, setRenameTarget] = useState<DocumentRecord | null>(null);
   const [manualImportOpen, setManualImportOpen] = useState(false);
@@ -2403,11 +2173,9 @@ function ProjectDocumentsWorkspace(props: {
   useEffect(() => {
     if (
       entityScope === "project" &&
-      (props.resultView === "chunks" ||
-        props.resultView === "events" ||
-        props.resultView === "entities")
+      props.resultView === "entities"
     ) {
-      props.onEnsureProjectAssetData(props.resultView);
+      props.onEnsureProjectEntities();
     }
   }, [entityScope, props.project?.id, props.resultView, props.documents]);
 
@@ -2420,35 +2188,9 @@ function ProjectDocumentsWorkspace(props: {
       onResize: setDocRailWidth,
     });
   }
-  const searchableResultView =
-    props.resultView === "chunks" ||
-    props.resultView === "events" ||
-    props.resultView === "entities";
-  const scopeSelectableResultView =
-    props.resultView === "chunks" || props.resultView === "events";
+  const searchableResultView = props.resultView === "entities";
+  const scopeSelectableResultView = props.resultView === "chunks" || props.resultView === "events";
   const normalizedResultTitleQuery = normalizeKeyword(resultTitleQuery);
-  const scopedChunks =
-    entityScope === "project" ? props.projectChunks : props.chunks;
-  const scopedEvents =
-    entityScope === "project" ? props.projectEvents : props.events;
-  const filteredChunks = useMemo(
-    () =>
-      filterByKeyword(
-        scopedChunks,
-        normalizedResultTitleQuery,
-        (chunk) => chunk.heading || t("未命名切片", "Untitled chunk"),
-      ),
-    [normalizedResultTitleQuery, scopedChunks],
-  );
-  const filteredEvents = useMemo(
-    () =>
-      filterByKeyword(
-        scopedEvents,
-        normalizedResultTitleQuery,
-        (event) => event.title,
-      ),
-    [normalizedResultTitleQuery, scopedEvents],
-  );
   const scopedEntities =
     entityScope === "project" ? props.projectEntities : props.entities;
   const entityTypeOptions = useMemo(
@@ -2480,45 +2222,13 @@ function ProjectDocumentsWorkspace(props: {
     () => dedupeKnowledgeAssetEntities(scopedEntities),
     [scopedEntities],
   );
-  const activeResultCount =
-    props.resultView === "chunks"
-      ? filteredChunks.length
-      : props.resultView === "events"
-        ? filteredEvents.length
-        : props.resultView === "entities"
-          ? filteredEntities.length
-          : 0;
-  const activeTotalCount =
-    props.resultView === "chunks"
-      ? scopedChunks.length
-      : props.resultView === "events"
-        ? scopedEvents.length
-        : props.resultView === "entities"
-          ? dedupedEntities.length
-          : 0;
+  const activeResultCount = filteredEntities.length;
+  const activeTotalCount = dedupedEntities.length;
   const resultPageCount = Math.max(
     1,
     Math.ceil(activeResultCount / DOCUMENT_RESULT_PAGE_SIZE),
   );
   const currentResultPage = Math.min(resultPage, resultPageCount);
-  const paginatedChunks = useMemo(
-    () =>
-      paginateItems(
-        filteredChunks,
-        currentResultPage,
-        DOCUMENT_RESULT_PAGE_SIZE,
-      ),
-    [currentResultPage, filteredChunks],
-  );
-  const paginatedEvents = useMemo(
-    () =>
-      paginateItems(
-        filteredEvents,
-        currentResultPage,
-        DOCUMENT_RESULT_PAGE_SIZE,
-      ),
-    [currentResultPage, filteredEvents],
-  );
   const paginatedEntities = useMemo(
     () =>
       paginateItems(
@@ -2591,7 +2301,6 @@ function ProjectDocumentsWorkspace(props: {
   function changeEntityScope(scope: KnowledgeAssetEntityScope) {
     setEntityScope(scope);
     setResultPage(1);
-
   }
 
   async function exportFilteredEntities() {
@@ -2934,7 +2643,10 @@ function ProjectDocumentsWorkspace(props: {
                       }} /> : null}
                     <button
                       className="flex min-w-0 flex-1 items-start gap-2 px-3 py-2 text-left text-sm"
-                      onClick={() => props.onSelectDocument(document.id)}
+                      onClick={() => {
+                        props.onSelectDocument(document.id);
+                        if (scopeSelectableResultView) setTextScope("document");
+                      }}
                     >
                       <FileText className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
                       <span className="min-w-0 flex-1">
@@ -3011,8 +2723,8 @@ function ProjectDocumentsWorkspace(props: {
             <div className="mt-4">
               {scopeSelectableResultView ? (
                 <KnowledgeAssetScopeSelector
-                  scope={entityScope}
-                  onScopeChange={changeEntityScope}
+                  scope={textScope}
+                  onScopeChange={setTextScope}
                 />
               ) : null}
               {searchableResultView ? (
@@ -3023,6 +2735,10 @@ function ProjectDocumentsWorkspace(props: {
                   matchedCount={activeResultCount}
                   onQueryChange={setResultTitleQuery}
                   onClear={() => setResultTitleQuery("")}
+                  onFullSearch={() => {
+                    props.onSearchQueryChange(resultTitleQuery.trim());
+                    props.onSetResultView("search");
+                  }}
                 />
               ) : null}
               {props.resultView === "entities" ? (
@@ -3047,7 +2763,7 @@ function ProjectDocumentsWorkspace(props: {
                   onClear={clearEntityTypeFilters}
                 />
               ) : null}
-              {entityScope === "project" && props.isProjectAssetDataLoading ? (
+              {searchableResultView && entityScope === "project" && props.isProjectAssetDataLoading ? (
                 <div className="mb-3 flex items-center gap-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
                   <span>
@@ -3058,29 +2774,23 @@ function ProjectDocumentsWorkspace(props: {
                   </span>
                 </div>
               ) : null}
-              {props.isDocumentLoading && props.resultView !== "overview" ?
+              {props.isDocumentLoading && props.resultView === "entities" ?
                 <p className="mb-2 text-sm text-muted-foreground" role="status">{t("正在载入明细…", "Loading details…")}</p> : null}
               {props.resultView === "overview" ? (
                 <OverviewPanel document={props.selectedDocument} stats={props.documentStats} />
               ) : null}
-              {props.resultView === "chunks" ? (
-                <ChunksPanel
-                  chunks={paginatedChunks}
-                  hasFilter={Boolean(normalizedResultTitleQuery)}
-                  onUpdateChunk={props.onUpdateChunk}
-                  onDeleteChunk={props.onDeleteChunk}
-                />
-              ) : null}
-              {props.resultView === "events" ? (
-                <EventsPanel
-                  events={paginatedEvents}
-                  hasFilter={Boolean(normalizedResultTitleQuery)}
-                  onOpenEvent={props.onOpenEvent}
-                  onOpenEntity={props.onOpenEntity}
-                  onUpdateEvent={props.onUpdateEvent}
-                  onDeleteEvent={props.onDeleteEvent}
-                />
-              ) : null}
+              {scopeSelectableResultView && props.project && (textScope === "project" || props.selectedDocumentId) &&
+                <AssetPage key={JSON.stringify([props.project.id, textScope, textScope === "project" ? null : props.selectedDocumentId, props.resultView])}
+                  projectId={props.project.id} documentId={textScope === "project" ? undefined : props.selectedDocumentId}
+                  kind={props.resultView === "chunks" ? "chunk" : "event"} revision={props.revision}
+                  query={props.searchQuery} onChange={props.onSearchQueryChange}
+                  render={(data, term) => props.resultView === "chunks" ?
+                    <ChunksPanel chunks={data.chunks} hits={data.hits} term={term} hasFilter={Boolean(term)}
+                      onOpenChunk={props.onOpenChunk} onUpdateChunk={props.onUpdateChunk} onDeleteChunk={props.onDeleteChunk} /> :
+                    <EventsPanel events={data.events} hits={data.hits} term={term} hasFilter={Boolean(term)}
+                      onOpenEvent={props.onOpenEvent} onOpenEntity={props.onOpenEntity}
+                      onUpdateEvent={props.onUpdateEvent} onDeleteEvent={props.onDeleteEvent} />}
+                />}
               {props.resultView === "entities" ? (
                 <EntitiesPanel
                   entities={paginatedEntities}
@@ -3103,18 +2813,18 @@ function ProjectDocumentsWorkspace(props: {
                   onPageChange={setResultPage}
                 />
               ) : null}
-              {props.resultView === "search" ? (
+              {props.resultView === "search" && props.project ? (
                 <SearchPanel
                   query={props.searchQuery}
-                  result={props.searchResult}
-                  isSearching={props.isSearching}
+                  key={props.project?.id}
+                  projectId={props.project.id}
+                  document={props.selectedDocument}
                   onQueryChange={props.onSearchQueryChange}
                   onOpenMatch={(match) => {
                     if (match.kind === "event") props.onOpenEvent(match.id);
                     if (match.kind === "entity") props.onOpenEntity(match.id);
                     if (match.kind === "chunk") props.onOpenChunk(match.id);
                   }}
-                  onSearch={props.onSearch}
                 />
               ) : null}
             </div>
@@ -4698,7 +4408,6 @@ function ProjectGraphWorkspace(props: {
     query: string,
     signal: AbortSignal,
   ) => Promise<ProjectGraphSuggestionRecord[]>;
-  onSelectSuggestion: (suggestion: ProjectGraphSuggestionRecord) => void;
   onOpenChunk: (chunkId: string) => void;
   onOpenEvent: (eventId: string) => void;
   onOpenEntity: (entityId: string) => void;
@@ -4774,7 +4483,6 @@ function ProjectGraphWorkspace(props: {
           onSearch={props.onSearch}
           onRequestSuggestions={props.onRequestSuggestions}
           onSearchText={props.onSearchText}
-          onSelectSuggestion={props.onSelectSuggestion}
           onOpenChunk={props.onOpenChunk}
           onOpenEvent={props.onOpenEvent}
           onOpenEntity={props.onOpenEntity}
@@ -4994,6 +4702,7 @@ function ResultTitleSearch(props: {
   matchedCount: number;
   onQueryChange: (value: string) => void;
   onClear: () => void;
+  onFullSearch: () => void;
 }) {
   const { t } = useI18n();
   const hasMatchedFilter =
@@ -5005,14 +4714,16 @@ function ResultTitleSearch(props: {
           <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
           <Input
             className="h-9 pl-8"
-            value={props.query}
+            value={props.query} maxLength={120}
             onChange={(event) => props.onQueryChange(event.target.value)}
             placeholder={t(
-              `按${props.label}标题搜索`,
-              `Search ${props.label} titles`,
+              "搜索实体名称、类型和描述",
+              "Search entity names, types and descriptions",
             )}
           />
         </div>
+        {props.query.trim() && <Button variant="outline" size="sm" onClick={props.onFullSearch}>
+          {t("查项目原文", "Search project text")}</Button>}
         {props.query.trim() ? (
           <Button variant="ghost" size="sm" onClick={props.onClear}>
             {t("清空", "Clear")}
@@ -5334,6 +5045,8 @@ function PaginationControls(props: {
 
 function ChunksPanel(props: {
   chunks: ChunkRecord[];
+  onOpenChunk: (id: string) => void;
+  term: string; hits: AtlasMention[];
   hasFilter?: boolean;
   onUpdateChunk: (
     chunkId: string,
@@ -5350,7 +5063,7 @@ function ChunksPanel(props: {
     return props.hasFilter ? (
       <EmptyState
         title={t("没有匹配的切片", "No matching chunks")}
-        description={t("换一个标题关键字再试。", "Try another title keyword.")}
+        description={t("请检查搜索范围或更换关键词。", "Check the scope or try another keyword.")}
       />
     ) : (
       <EmptyState
@@ -5365,12 +5078,18 @@ function ChunksPanel(props: {
   return (
     <div className="space-y-2">
       {props.chunks.map((chunk) => (
+        <div key={chunk.id}>
+          {props.term && <button className="asset-hit" onClick={() => props.onOpenChunk(chunk.id)}>
+            <Highlight term={props.term} text={props.hits.find(h => h.id === chunk.id)?.snippet ?? ""} />
+          </button>}
         <ChunkCard
           key={chunk.id}
           chunk={chunk}
+          onOpenChunk={props.onOpenChunk}
           onUpdateChunk={props.onUpdateChunk}
           onDeleteChunk={props.onDeleteChunk}
         />
+        </div>
       ))}
     </div>
   );
@@ -5378,6 +5097,7 @@ function ChunksPanel(props: {
 
 function EventsPanel(props: {
   events: EventRecord[];
+  term: string; hits: AtlasMention[];
   hasFilter?: boolean;
   onOpenEvent: (eventId: string) => void;
   onOpenEntity: (entityId: string) => void;
@@ -5392,7 +5112,7 @@ function EventsPanel(props: {
     return props.hasFilter ? (
       <EmptyState
         title={t("没有匹配的事件", "No matching events")}
-        description={t("换一个标题关键字再试。", "Try another title keyword.")}
+        description={t("请检查搜索范围或更换关键词。", "Check the scope or try another keyword.")}
       />
     ) : (
       <EmptyState
@@ -5407,6 +5127,10 @@ function EventsPanel(props: {
   return (
     <div className="space-y-2">
       {props.events.map((event) => (
+        <div key={event.id}>
+          {props.term && <button className="asset-hit" onClick={() => props.onOpenEvent(event.id)}>
+            <Highlight term={props.term} text={props.hits.find(h => h.id === event.id)?.snippet ?? ""} />
+          </button>}
         <EventCard
           key={event.id}
           event={event}
@@ -5415,6 +5139,7 @@ function EventsPanel(props: {
           onUpdateEvent={props.onUpdateEvent}
           onDeleteEvent={props.onDeleteEvent}
         />
+        </div>
       ))}
     </div>
   );
@@ -5435,7 +5160,7 @@ function EntitiesPanel(props: {
     return props.hasFilter ? (
       <EmptyState
         title={t("没有匹配的实体", "No matching entities")}
-        description={t("换一个标题关键字再试。", "Try another title keyword.")}
+        description={t("请检查搜索范围或更换关键词。", "Check the scope or try another keyword.")}
       />
     ) : (
       <EmptyState
@@ -5497,6 +5222,7 @@ function InlineEditActions(props: {
 }
 
 function ChunkCard(props: {
+  onOpenChunk: (id: string) => void;
   chunk: ChunkRecord;
   onUpdateChunk: (
     chunkId: string,
@@ -5550,15 +5276,16 @@ function ChunkCard(props: {
         ) : (
           <>
             <div className="flex items-center justify-between gap-2">
-              <div className="truncate text-sm font-medium">
+              <button className="truncate text-sm font-medium hover:underline" onClick={() => props.onOpenChunk(chunk.id)}>
                 <RichTextFragment text={chunk.heading || t("未命名切片", "Untitled chunk")} />
-              </div>
+              </button>
               <Badge>{t(`排序 ${chunk.rank}`, `Rank ${chunk.rank}`)}</Badge>
             </div>
             <p className="line-clamp-5 whitespace-pre-wrap text-sm leading-6 text-muted-foreground">
               <RichTextFragment text={chunk.content} />
             </p>
             <div className="flex flex-wrap gap-2">
+              <MiniButton onClick={() => props.onOpenChunk(chunk.id)}>{t("查看原文", "Source text")}</MiniButton>
               <MiniButton onClick={startEdit}>{t("编辑", "Edit")}</MiniButton>
               <MiniButton
                 danger
@@ -5835,44 +5562,94 @@ function EntityCard(props: {
 
 function SearchPanel(props: {
   query: string;
-  result: { query: string; matches: ProjectGraphSuggestionRecord[] } | null;
-  isSearching: boolean;
+  projectId: string;
+  document?: DocumentRecord | null;
   onQueryChange: (value: string) => void;
-  onSearch: () => void;
-  onOpenMatch: (match: ProjectGraphSuggestionRecord) => void;
+  onOpenMatch: (hit: AtlasMention) => void;
 }) {
   const { t } = useI18n();
-  const kinds = { entity: t("实体", "Entity"), event: t("事件", "Event"), chunk: t("原文切片", "Source chunk") };
-  return (
-    <div className="space-y-3">
-      <form className="flex gap-2" onSubmit={(event) => { event.preventDefault(); props.onSearch(); }}>
-        <Input
-          value={props.query}
-          onChange={(event) => props.onQueryChange(event.target.value)}
-          placeholder={t("搜索当前项目的实体、事件和原文", "Search entities, events, and source text in this project")}
-          maxLength={200}
-        />
-        <Button type="submit" size="sm" disabled={props.isSearching || !props.query.trim()}>
-          {props.isSearching ? <Loader2 className="h-4 w-4 animate-spin" /> : <Search className="h-4 w-4" />}
-          {t("检索", "Search")}
-        </Button>
-      </form>
-      {props.result && (
-        <div className="space-y-2">
-          <p className="text-xs text-muted-foreground">
-            {t(`「${props.result.query}」找到 ${props.result.matches.length} 条匹配`, `${props.result.matches.length} matches for “${props.result.query}”`)}
-          </p>
-          {props.result.matches.map((match) => (
-            <button key={match.id} type="button" onClick={() => props.onOpenMatch(match)}
-              className="flex w-full items-center gap-3 rounded-md border border-border bg-card p-3 text-left text-sm hover:bg-accent">
-              <Badge>{kinds[match.kind]}</Badge>
-              <RichTextFragment text={match.label} />
-            </button>
-          ))}
-        </div>
-      )}
-    </div>
-  );
+  const [scope, setScope] = useState("project");
+  const [version, refresh] = useState(0);
+  const [submitted, setSubmitted] = useState("");
+  const [composing, setComposing] = useState(false);
+  const selected = scope === "document" && props.document && !props.document.archivedAt ? props.document : null;
+  const term = props.query.trim();
+  return <section className="mention-layout asset-lookup">
+    <form onSubmit={e => { e.preventDefault(); if (!composing) { setSubmitted(term); refresh(n => n + 1); } }}>
+      <select aria-label={t("检索范围", "Search scope")} value={scope === "document" && !selected ? "project" : scope}
+        onChange={e => setScope(e.target.value)}>
+        <option value="project">{t("当前项目", "Project")}</option>
+        <option value="library">{t("全部知识库", "Library")}</option>
+        {props.document && !props.document.archivedAt && <option value="document">{t("当前文档", "Document")}</option>}
+      </select>
+      <input type="search" value={props.query} autoComplete="off" maxLength={120}
+        placeholder={t("搜索事件、原文切片和实体", "Search events, source text and entities")}
+        aria-label={t("知识资产检索", "Search knowledge assets")}
+        onChange={e => { setSubmitted(""); props.onQueryChange(e.target.value); }}
+        onCompositionStart={() => setComposing(true)} onCompositionEnd={() => setComposing(false)} />
+      <button type="submit" disabled={!term}><Search size={14} />{t("检索", "Search")}</button>
+    </form>
+    {selected && <small className="truncate text-muted-foreground">{selected.title}</small>}
+    {term && !composing ? <TextResults key={JSON.stringify([term, scope, selected?.id, version])}
+      term={term} projectId={scope === "library" ? undefined : props.projectId}
+      documentId={selected?.id} includeEntities delay={submitted === term ? 0 : 320}
+      onOpen={props.onOpenMatch} /> :
+      <p className="mention-message">{t("输入关键词，查找事件标题、摘要、正文、关键词、原文切片和实体。", "Find event titles, summaries, text, keywords, source chunks and entities.")}</p>}
+  </section>;
+}
+
+type PageAssets = Awaited<ReturnType<typeof api.readAssetPage>>;
+function AssetPage(props: {
+  projectId: string; documentId?: string; kind: "chunk" | "event"; revision: number;
+  query: string; onChange: (value: string) => void;
+  render: (data: PageAssets, term: string) => ReactNode;
+}) {
+  const { t } = useI18n();
+  const { projectId, documentId, kind, revision, query } = props;
+  const [page, setPage] = useState(1);
+  const [retry, setRetry] = useState(0);
+  const [failed, setFailed] = useState(false);
+  const [data, setData] = useState<PageAssets>();
+  const [composing, setComposing] = useState(false);
+  const [submitted, setSubmitted] = useState("");
+  const top = useRef<HTMLDivElement>(null);
+  const term = query.trim();
+  useEffect(() => {
+    setFailed(false);
+    setData(undefined);
+    if (composing) return;
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      void api.readAssetPage(projectId, { term, documentId, kind, page }, controller.signal).then(response => {
+        if (controller.signal.aborted) return;
+        const last = Math.max(1, Math.ceil(response.total / response.pageSize));
+        if (last < page) setPage(last);
+        else setData(response);
+      }, () => { if (!controller.signal.aborted) setFailed(true); });
+    }, term && page === 1 && submitted !== term ? 300 : 0);
+    return () => { controller.abort(); window.clearTimeout(timer); };
+  }, [term, submitted, composing, kind, page, projectId, documentId, revision, retry]);
+  const controls = data && data.total > data.pageSize ? <PaginationControls
+    page={page} pageSize={data.pageSize} totalCount={data.total}
+    onPageChange={n => { setPage(n); top.current?.scrollIntoView({ block: "start" }); }} /> : null;
+  return <div className="space-y-3" ref={top}>
+    <form className="flex gap-2" onSubmit={e => {
+      e.preventDefault(); setSubmitted(term); setPage(1); setRetry(n => n + 1);
+    }}>
+      <Input type="search" maxLength={120} value={query}
+        onChange={e => { setSubmitted(""); setPage(1); props.onChange(e.target.value); }}
+        onCompositionStart={() => setComposing(true)} onCompositionEnd={() => setComposing(false)}
+        placeholder={kind === "event" ? t("搜索事件标题、摘要、正文和关键词", "Search event titles, summaries, text and keywords")
+          : t("搜索切片标题和原文", "Search chunk headings and source text")} />
+      <Button type="submit" size="sm"><Search size={14}/>{t("搜索", "Search")}</Button>
+    </form>
+    {failed ? <button onClick={() => setRetry(n => n + 1)}>{t("加载失败，点击重试", "Could not load. Retry")}</button> :
+      !data ? <p className="text-xs text-muted-foreground" role="status">{t("正在查找…", "Searching…")}</p> : <>
+      {controls || <p className="text-xs text-muted-foreground">{t("共 " + data.total + " 条", data.total + " results")}</p>}
+      {props.render(data, term)}
+      {controls}
+    </>}
+  </div>;
 }
 
 function SettingsPanel(props: {
@@ -6063,7 +5840,6 @@ function CopyableCodeBlock({ label, value }: { label: string; value: string }) {
 }
 
 function DetailDrawer(props: {
-  onSearchText: (scope: MentionScope) => void;
   drawer: ActiveDetailDrawer;
   canGoBack: boolean;
   onBack: () => void;
@@ -6114,7 +5890,7 @@ function DetailDrawer(props: {
                     : drawer.type === "event"
                     ? drawer.detail.event.title
                     : drawer.type === "entity"
-                      ? drawer.atlasTitle || drawer.chemical?.name || drawer.detail.entity.name
+                      ? drawer.chemical?.name || drawer.detail.entity.name
                       : drawer.type === "chunk"
                         ? drawer.detail.citation.heading ||
                           t("切片详情", "Chunk details")
@@ -6148,14 +5924,6 @@ function DetailDrawer(props: {
             </Button>
           </div>
         </div>
-        {drawer.type === "entity" && drawer.textScope && (
-          <div className="border-b border-border px-4 py-2">
-            <Button variant="outline" size="sm" aria-haspopup="dialog"
-              onClick={() => props.onSearchText(drawer.textScope!)}>
-              <FileSearch size={15}/>{t("查看原文", "Source text")}
-            </Button>
-          </div>
-        )}
         <div className="min-h-0 flex-1 overflow-y-auto p-4 scrollbar-thin">
           {drawer.type === "pending" ? (
             drawer.error ? (
@@ -6178,7 +5946,6 @@ function DetailDrawer(props: {
               sameNameDetails={drawer.sameNameDetails}
               chemical={drawer.chemical}
               aggregateMode={drawer.aggregateMode}
-              isAtlasKnowledge={Boolean(drawer.atlasTitle)}
               onOpenEvent={props.onOpenEvent}
               onOpenEntity={(entityId) =>
                 void props.onOpenEntity(entityId, { aggregate: false, pushHistory: true })
@@ -6267,6 +6034,76 @@ function EventDetailPanel({
       </PanelSection>
     </div>
   );
+}
+
+function AtlasKnowledgePanel({ input, onEvent, onEntity }: {
+  input: AtlasKnowledgeOpenInput; onEvent: (id: string) => void; onEntity: (id: string) => void;
+}) {
+  const { t } = useI18n();
+  const [data, setData] = useState<Extract<LoadedDetailDrawer, {type: "entity"}>>();
+  const [error, setError] = useState<string>();
+  const [retry, setRetry] = useState(0);
+  const key = JSON.stringify(input);
+  useEffect(() => {
+    const request = new AbortController();
+    setError(undefined);
+    setData(undefined);
+    async function load() {
+      const chemical = input.chemical;
+      // A second, case-folded name lookup could expand a literal formula
+      // or grade to unrelated records. Reuse the exact project-scoped IDs.
+      const bundle = input.confirmedIds
+        ? await api.getEntitiesKnowledgeBundle(input.confirmedIds, request.signal)
+        : chemical ? await api.getChemicalKnowledgeBundle({
+            terms: chemicalIdentityTerms(chemical), chemicalName: chemical.name,
+            cas: chemical.cas, projectId: input.projectId
+          }, request.signal)
+        : await api.getAtlasKnowledgeByNames(input.names, input.projectId, request.signal);
+      if (request.signal.aborted) return;
+      const events = input.document
+        ? bundle.events.filter(event => (event.documentId ?? event.document?.id) === input.document!.id)
+        : bundle.events;
+      if (bundle.entities.length === 0 || (input.document && !events.length)) {
+        throw new Error(t("没有可打开的知识记录", "No knowledge records to open"));
+      }
+      const primary =
+        pickPrimaryKnowledgeEntity(bundle.entities) ??
+        bundle.entities[0];
+      const detail: EntityDetailRecord = {
+        entity: {
+          ...primary,
+          eventCount: primary.eventCount,
+        },
+        events,
+      };
+      const sameNameDetails = bundle.entities
+        .filter((entity) => entity.id !== primary.id)
+        .map((entity) => ({
+          entity: {
+            ...entity,
+            eventCount: entity.eventCount,
+          },
+          events: [],
+        }));
+      setData({
+        type: "entity",
+        detail,
+        sameNameDetails:
+          sameNameDetails.length > 0 ? sameNameDetails : undefined,
+        chemical,
+        aggregateMode: true,
+      });
+    }
+    void load().catch(err => {
+      if (!request.signal.aborted) setError(err instanceof Error ? err.message : String(err));
+    });
+    return () => request.abort();
+  }, [key, retry]);
+  if (error) return <p role="alert" className="text-sm">{error}
+    <button className="ml-2 text-primary" onClick={() => setRetry(retry + 1)}>{t("重试", "Retry")}</button></p>;
+  if (!data) return <p role="status" className="py-4 text-sm text-muted-foreground">{t("正在读取知识…", "Loading knowledge…")}</p>;
+  return <EntityDetailPanel detail={data.detail} sameNameDetails={data.sameNameDetails} chemical={data.chemical}
+    aggregateMode isAtlasKnowledge onOpenEvent={onEvent} onOpenEntity={onEntity} />;
 }
 
 function EntityDetailPanel({
@@ -8072,17 +7909,6 @@ function buildProjectGraphLoadKey(
     uniqueStrings(input.eventIds ?? []).sort().join(","),
     uniqueStrings(input.entityIds ?? []).sort().join(","),
   ].join("|");
-}
-
-function isAnyProjectAssetDataLoading(status: ProjectAssetDataStatus) {
-  return PROJECT_ASSET_DATA_KINDS.some((kind) => status[kind] === "loading");
-}
-
-function projectAssetKindForView(view: ResultView): ProjectAssetDataKind | null {
-  if (view === "chunks" || view === "events" || view === "entities") {
-    return view;
-  }
-  return null;
 }
 
 function uniqueStrings(values: string[]): string[] {

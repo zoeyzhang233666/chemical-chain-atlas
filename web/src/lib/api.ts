@@ -96,7 +96,15 @@ export const api = {
     return request<{ documents: DocumentRecord[] }>(`/api/projects/${projectId}/documents${query}`);
   },
 
+  async readAssetPage(projectId: string, input: {
+    documentId?: string; term: string; kind: "chunk" | "event"; page: number;
+  }, signal: AbortSignal) {
+    return request<{ total: number; pageSize: number; hits: AtlasMention[]; chunks: ChunkRecord[]; events: EventRecord[] }>(
+      `/api/projects/${projectId}/asset-page`, { method: "POST", body: JSON.stringify(input), signal });
+  },
+
   async searchAtlasMentions(input: {
+    includeEntities?: boolean;
     term: string; projectId?: string; documentId?: string; kind?: AtlasMention["kind"]; page: number;
   }, signal: AbortSignal) {
     return request<{

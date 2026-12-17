@@ -1305,8 +1305,11 @@ export async function getProjectStats(input: { sourceId: string; tenantId: strin
 
 // Only rank IDs during the scan. Read titles and excerpts for the selected page.
 // Event and chunk counts are independent, so neither can crowd out the other.
-export async function searchAtlasMentions(input: MentionQuery & { tenantId: string }) {
-  const pageSize = 20;
+export async function searchAtlasMentions(input: MentionQuery & { tenantId: string; browse?: boolean }) {
+  const pageSize = input.browse ? 10 : 20;
+  // Preserve access to the explicitly selected archived document in the editor.
+  const selectedDocument = input.browse && input.documentId;
+  const byRank = input.browse && !input.term;
   const page = input.page ?? 1;
   const search = textSearch(input.term, "$3");
   const readPage = async (kind: "event" | "chunk") => {
@@ -1314,48 +1317,88 @@ export async function searchAtlasMentions(input: MentionQuery & { tenantId: stri
     const table = event ? "events e" : "source_chunks c";
     const alias = event ? "e" : "c";
     const { rows } = await pool.query<{
-      total: number; id: string | null; title: string; snippet: string; project: string; document: string; score: number;
+      created: Date | null; ordinal: number; total: number; id: string | null; title: string; snippet: string; project: string; document: string; score: number;
     }>(`
       with matches as materialized (
         select * from (
-          select ${alias}.id, ${search.rank(kind)} as score
+          select ${alias}.id, ${byRank ? "0" : search.rank(kind)} as score,
+            ${byRank ? "d.created_at" : "null::timestamptz"} as created,
+            ${byRank ? alias + ".rank" : "0"} as ordinal
           from ${table}
-          join sources s on s.id = ${alias}.source_id and s.tenant_id = $1 and s.archived_at is null
-          join documents d on d.id = ${alias}.document_id and d.source_id = s.id and d.archived_at is null
+          join sources s on s.id = ${alias}.source_id and s.tenant_id = $1 ${selectedDocument ? "" : "and s.archived_at is null"}
+          join documents d on d.id = ${alias}.document_id and d.source_id = s.id ${selectedDocument ? "" : "and d.archived_at is null"}
           where ($2::uuid is null or ${alias}.source_id = $2)
             and ($4::uuid is null or ${alias}.document_id = $4)
             ${event ? "and e.deleted_at is null" : ""}
           offset 0
         ) ranked where score is not null
       ), batch as (
-        select id, score from matches order by score, id limit $5 offset $6
+        select id, score, created, ordinal from matches order by score, created, ordinal, id limit $5 offset $6
       )
       select totals.total, hit.*
       from (select count(*)::int as total from matches) totals
       left join (
-        select b.id, b.score, ${event ? "e.title" : "coalesce(c.heading, '')"} as title,
-          case when b.score in (2, 7) then left(${event ? "coalesce(nullif(e.summary, ''), e.content)" : "c.content"}, 130)
+        select b.id, b.score, b.created, b.ordinal, ${event ? "e.title" : "coalesce(c.heading, '')"} as title,
+          case when b.score = 0 then '' when b.score in (2, 7) then left(${event ? "coalesce(nullif(e.summary, ''), e.content)" : "c.content"}, 130)
                else ${search.excerpt(kind, "b.score")} end as snippet,
           d.title as document, s.name as project
         from batch b join ${table} on ${alias}.id = b.id
         join documents d on d.id = ${alias}.document_id join sources s on s.id = d.source_id
-      ) hit on true order by hit.score, hit.id
+      ) hit on true order by hit.score, hit.created, hit.ordinal, hit.id
     `, [input.tenantId, input.projectId ?? null, input.term, input.documentId ?? null, pageSize, (page - 1) * pageSize]);
     const total = rows[0].total;
     return {
-      hits: rows.flatMap(({ id, score, total: _total, ...hit }) => id ? [{ ...hit, id, kind, field: matchFields[score] }] : []),
+      hits: rows.flatMap(({ id, score, created, ordinal, total: _total, ...hit }) => id ? [{ ...hit, id, kind, field: matchFields[score] }] : []),
       total, hasMore: page * pageSize < total
     };
   };
-  const [events, chunks] = await Promise.all([
-    input.kind === "chunk" ? undefined : readPage("event"),
-    input.kind === "event" ? undefined : readPage("chunk")
+  const readEntities = async () => {
+    const { rows } = await pool.query(`
+      with candidates as materialized (
+        select ent.id, ent.name, case when ent.normalized_name = lower($3) then 0
+          when ${search.has("ent.name")} then 1 else 2 end as score
+        from entities ent join sources s on s.id = ent.source_id
+        where s.tenant_id = $1 and s.archived_at is null and ($2::uuid is null or s.id = $2)
+          and (${search.has("ent.name")} or ${search.has("ent.normalized_name")} or ${search.has("ent.description")})
+          and exists (
+            select 1 from event_entities ee join events e on e.id = ee.event_id
+            join documents d on d.id = e.document_id and d.source_id = e.source_id
+            where ee.entity_id = ent.id and e.source_id = s.id and e.deleted_at is null
+              and d.archived_at is null and ($4::uuid is null or d.id = $4) offset 0
+          )
+      ), batch as (
+        select * from candidates order by score, name, id limit $5 offset $6
+      )
+      select totals.total, ent.id, ent.name as title, ent.type as document, s.name as project,
+        left(coalesce(ent.description,''),196) as snippet
+      from (select count(*)::int as total from candidates) totals
+      left join batch b on true left join entities ent on ent.id = b.id
+      left join sources s on s.id = ent.source_id order by b.score, b.name, b.id
+    `, [input.tenantId, input.projectId ?? null, input.term, input.documentId ?? null, pageSize, (page - 1) * pageSize]);
+    const total = Number(rows[0].total);
+    return { hits: rows.flatMap(({total: _total, ...row}) => row.id ? [{ ...row, kind: "entity" as const, field: "entity" }] : []),
+      total, hasMore: page * pageSize < total };
+  };
+  const [events, chunks, entities] = await Promise.all([
+    !input.kind || input.kind === "event" ? readPage("event") : undefined,
+    !input.kind || input.kind === "chunk" ? readPage("chunk") : undefined,
+    input.kind === "entity" || (!input.kind && input.includeEntities) ? readEntities() : undefined
   ]);
   return {
-    hits: [...(events?.hits ?? []), ...(chunks?.hits ?? [])],
-    page, pageSize, totals: { event: events?.total, chunk: chunks?.total },
-    hasMore: Boolean(events?.hasMore || chunks?.hasMore)
+    hits: [...(events?.hits ?? []), ...(chunks?.hits ?? []), ...(entities?.hits ?? [])],
+    page, pageSize, totals: { event: events?.total, chunk: chunks?.total, entity: entities?.total },
+    hasMore: Boolean(events?.hasMore || chunks?.hasMore || entities?.hasMore)
   };
+}
+
+// Hydrate only the current editor page. Do not load the entire project into React.
+export async function readAssetPage(input: MentionQuery & { tenantId: string; projectId: string; kind: "event" | "chunk" }) {
+  const { hits, totals, pageSize } = await searchAtlasMentions({ ...input, browse: true });
+  const filter = { sourceId: input.projectId, tenantId: input.tenantId, includeArchived: Boolean(input.documentId),
+    ids: hits.map(h => h.id as string) };
+  const chunks = filter.ids.length && input.kind === "chunk" ? await listChunksByProject(filter) : [];
+  const events = filter.ids.length && input.kind === "event" ? await listEventsByProject(filter) : [];
+  return { hits, total: totals[input.kind] ?? 0, pageSize, chunks, events };
 }
 
 export async function getProjectGraph(input: {
@@ -1538,6 +1581,12 @@ export async function getProjectGraph(input: {
   const selectedEventIds = batch.map(item => item.id);
   const fields = new Map(batch.map(item => [item.id, matchFields[item.match_rank]]));
 
+  // Fetch evidence only for the page being drawn, including content matches
+  // that also ranked higher because a linked entity matched.
+  const detail = textSearch(graphQuery, "$4");
+  const evidence = graphQuery ? `case ${["e.content", "e.summary", "array_to_string(e.keywords, chr(10))",
+      "c.content", "c.raw_content", "c.heading"].map(column =>
+        `when ${detail.has(column)} then ${detail.snippet(column)}`).join(" ")} end` : "null::text";
   const eventsResult =
     selectedEventIds.length === 0
       ? { rows: [] as Record<string, unknown>[] }
@@ -1549,6 +1598,7 @@ export async function getProjectGraph(input: {
               e.document_id,
               e.chunk_id,
               e.title,
+              ${evidence} as matched_text,
               e.category,
               e.rank,
               coalesce(
@@ -1558,6 +1608,7 @@ export async function getProjectGraph(input: {
             from events e
             join documents d on d.id = e.document_id
             join sources s on s.id = e.source_id
+            ${graphQuery ? "left join source_chunks c on c.id = e.chunk_id and c.document_id = e.document_id and c.source_id = e.source_id" : ""}
             left join event_entities ee on ee.event_id = e.id
             left join entities ent on ent.id = ee.entity_id
             where e.id = any($1::uuid[])
@@ -1566,15 +1617,16 @@ export async function getProjectGraph(input: {
               and s.archived_at is null
               and d.archived_at is null
               and e.deleted_at is null
-            group by e.id
+            group by e.id ${graphQuery ? ", c.id" : ""}
             order by array_position($1::uuid[], e.id)
           `,
-          [selectedEventIds, input.sourceId, input.tenantId]
+          [selectedEventIds, input.sourceId, input.tenantId, ...(graphQuery ? [graphQuery] : [])]
         );
 
   const events: ProjectGraphEventRecord[] = eventsResult.rows.map((row) => ({
     id: String(row.id),
     matchField: graphQuery ? fields.get(String(row.id)) : undefined,
+    matchedText: row.matched_text ? String(row.matched_text) : undefined,
     sourceId: String(row.source_id),
     documentId: row.document_id == null ? null : String(row.document_id),
     chunkId: row.chunk_id == null ? null : String(row.chunk_id),
@@ -1756,6 +1808,7 @@ export async function listChunksByProject(input: {
   sourceId: string;
   tenantId: string;
   includeArchived?: boolean;
+  ids?: string[];
 }): Promise<ChunkRecord[]> {
   const archiveSql = input.includeArchived ? "" : "and s.archived_at is null and (d.id is null or d.archived_at is null)";
   const result = await pool.query(
@@ -1770,9 +1823,10 @@ export async function listChunksByProject(input: {
       where c.source_id = $1
         and s.tenant_id = $2
         ${archiveSql}
-      order by coalesce(d.created_at, c.created_at), c.rank, c.id
+        ${input.ids ? "and c.id = any($3::uuid[])" : ""}
+      order by ${input.ids ? "array_position($3::uuid[], c.id)," : ""} coalesce(d.created_at, c.created_at), c.rank, c.id
     `,
-    [input.sourceId, input.tenantId]
+    [input.sourceId, input.tenantId, ...(input.ids ? [input.ids] : [])]
   );
   return result.rows.map(chunkFromRow);
 }
@@ -1912,6 +1966,7 @@ export async function listEventsByProject(input: {
   sourceId: string;
   tenantId: string;
   includeArchived?: boolean;
+  ids?: string[];
 }): Promise<Array<EventRecord & { entityCount: number; entities: EntityRecord[] }>> {
   const archiveSql = input.includeArchived ? "" : "and s.archived_at is null and (d.id is null or d.archived_at is null)";
   const result = await pool.query(
@@ -1943,10 +1998,11 @@ export async function listEventsByProject(input: {
         and s.tenant_id = $2
         and e.deleted_at is null
         ${archiveSql}
+        ${input.ids ? "and e.id = any($3::uuid[])" : ""}
       group by e.id, d.created_at
-      order by coalesce(d.created_at, now()), e.rank, e.id
+      order by ${input.ids ? "array_position($3::uuid[], e.id)," : ""} coalesce(d.created_at, now()), e.rank, e.id
     `,
-    [input.sourceId, input.tenantId]
+    [input.sourceId, input.tenantId, ...(input.ids ? [input.ids] : [])]
   );
   return result.rows.map((row) => ({
     ...eventFromRow(row),

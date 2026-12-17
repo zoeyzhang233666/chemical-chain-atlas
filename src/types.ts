@@ -116,6 +116,7 @@ export interface ProjectGraphEntityRecord {
 export type MatchField = "direct" | "selectedChunk" | "title" | "entity" | "keywords" | "summary" | "content" | "heading" | "chunk" | "raw";
 
 export interface ProjectGraphEventRecord {
+  matchedText?: string;
   matchField?: MatchField;
   id: string;
   sourceId: string;
