@@ -17,5 +17,9 @@
   },
   "scripts": {
     "package": "electron-builder --config electron-builder.config.cjs --publish never"
+  },
+  "overrides": {
+    "cross-spawn": "7.1.2",
+    "tar": "8.0.5"
   }
 }
