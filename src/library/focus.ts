@@ -110,6 +110,8 @@ function pick(paths:string[][],exclude:Set<string>,cap=28){
 }
 function subjectKeys(name:string){
  const raw=stem(name),keys=[name,raw];
+ const formula:Record<string,string>={Li2CO3:'碳酸锂',LiF:'氟化锂',LiOH:'氢氧化锂',Li2O:'氧化锂','Na₂SO₄':'硫酸钠','小苏打（碳酸氢钠）NaHCO₃':'小苏打','乙烯-醋酸乙烯共聚树脂':'EVA','漂白剂-双氧水':'过氧化氢','N-甲基吡咯烷酮 NMP':'N-甲基吡咯烷酮'};
+ if(Object.hasOwn(formula,name))keys.push(formula[name]);
  const suffix=raw.match(/^(?:有机化学原料|无机盐|化学纤维|无机酸|涂料|油墨|合成树脂|合成橡胶|复混肥料|钾肥|氮肥|磷肥|工业颜料|染料|化学农药)-(.+)$/);
  if(suffix)keys.push(suffix[1]);
  if(/^高吸水性树脂 SAP/.test(name))keys.push('高吸水性树脂');
@@ -162,6 +164,23 @@ function application(term:string,p:Place,places:Place[],refs:Citation[],extra:Se
   if(a)left.push(...detail.map(r=>r.slice().reverse()));
   else right.push(...detail)
  }
+ // A grouped label may explicitly list several distinct substances. Keep
+ // examples on separate paths, with their named intermediates visible.
+ if(!a&&!right.length&&/[\/→]/.test(term)&&!term.includes('见S-')){
+  const terms=distinct(term.split(/[\/→（）]/u).map(x=>x.trim().replace(/(?<=[\u3400-\u9fff])[A-Z]{2,6}$/,'')).filter(x=>x.length>=2&&x!==term));
+  const details:string[]=[];
+  for(const product of terms){
+   const data=matchRow(product);
+   const direct=findMap(product);
+   const use=data?split(data[2]):direct?.down;
+   if(!use?.length||keyOf(product)===keyOf(term))continue;
+   const short=use.slice(0,2);
+   for(const path of short)right.push([product,...path]);
+   if(data)refs.push(...publicRefs([data]));
+   details.push(product+'可沿'+routeText(short)+'追到下游。');
+  }
+  if(details.length)segments.push({title:'各品种分别流向哪里',body:details.join('')})
+ }
  const family=topic?.topic;
  const scenarios=distinct(places.filter(v=>v.key[0]==='a').map(v=>stages(v)[0]).filter(Boolean).map(label)).filter(s=>keyOf(s)!==keyOf(term));
  const parent=line.at(-2);
@@ -199,11 +218,13 @@ export function centered(m:Match,maps:Sheet[]=builtins):Sheet|undefined{
  const chosen=m.node||m.hits[0]||links.get(keyOf(term))?.[0];
  const places=distinct([...(chosen?[chosen]:[]),...m.hits,...(links.get(keyOf(term))||[])]);
  const rows=keys.map(matchRow);
- const row=rows.find(Boolean)||keys.map(s=>familyRow(s,chosen)).find(Boolean);
+ if(term==='碳源'&&chosen?.key.startsWith('a4.0.0.'))rows.unshift(matchRow('污水处理碳源'));
+ const cross=crossSection(m);
+ const fullBranch=cross?.card?.up.length&&cross.card.down.length;
+ const row=rows.find(Boolean)||(!fullBranch?keys.map(s=>familyRow(s,chosen)).find(Boolean):undefined);
  const namedRow=row&&!row[0].startsWith('^')?row[0].split('='):[];
  const omit=new Set([...keys,...namedRow].map(keyOf));
  const refs=readingList([...keys,...namedRow.slice(0,1)],available.get(maps));
- const cross=crossSection(m);
  const segmentsFound=keys.flatMap(k=>segments.get(keyOf(k))||[]);
  const origin=keys.slice(1).map(s=>findMap(s,maps)).find(Boolean);
  const sources=distinct([...(row?[row]:[]),...segmentsFound.map(x=>x.owner)]);

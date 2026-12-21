@@ -20,15 +20,60 @@ async function json(url,options={},ms=14000,limit=1800000){
  for await(const bytes of r.body){n+=bytes.length;if(n>limit)throw Error('服务返回的内容过大');parts.push(bytes)}
  try{return JSON.parse(Buffer.concat(parts).toString())}catch{throw Error('服务未返回有效数据')}
 }
-const authorities=/(^|\.)(gov\.cn|edu\.cn|cas\.cn|ac\.cn|cninfo\.com\.cn|sse\.com\.cn|szse\.cn|sinopec\.com|petrochina\.com\.cn|cpcif\.org\.cn|gov|europa\.eu|org\.uk|basf\.com|wacker\.com|dow\.com|arkema\.com)$/i;
 const clean=v=>String(v||'').replace(/<[^>]*>/g,' ').replace(/\s+/g,' ').trim();
-const listed=(v)=>{
- try{
-  const u=new URL(v);
-  return u.protocol==='https:'&&!u.username&&!u.password&&!u.port&&authorities.test(u.hostname)&&u.href.length<=900;
- }catch{return false}
-};
-async function online({term,english,domestic=false,withBaidu=false},key){
+function extractNotice(bytes,term){
+ const {Worker}=require('node:worker_threads');
+ const baseDir=process.resourcesPath?path.join(process.resourcesPath,'backend'):path.join(__dirname,'..');
+ return new Promise((resolve,reject)=>{
+  const worker=new Worker(path.join(baseDir,'dist','src','library','notice-worker.js'),{
+   workerData:{bytes,term},resourceLimits:{maxOldGenerationSizeMb:128},env:{},execArgv:[]
+  });
+  const end=()=>{clearTimeout(timer);void worker.terminate()};
+  const timer=setTimeout(()=>{end();reject(Error('文件读取超时'))},5200);
+  worker.once('message',result=>{end();resolve(result)});
+  worker.once('error',err=>{end();reject(err)});
+  worker.once('exit',()=>{clearTimeout(timer);reject(Error('文件读取中断'))})
+ })
+}
+async function announcement(url,term){
+ const limit=3500000;
+ const r=await fetch(url,{redirect:'error',signal:AbortSignal.timeout(7000)});
+ if(!r.ok||Number(r.headers.get('content-length'))>limit){await r.body?.cancel();throw Error()}
+ let size=0;const parts=[];
+ for await(const b of r.body){size+=b.length;if(size>limit)throw Error();parts.push(b)}
+ const pdf=Buffer.concat(parts);
+ if(pdf.subarray(0,5).toString()!=='%PDF-')throw Error();
+ return extractNotice(pdf,term)
+}
+// CNINFO's public search is title-based. Only excerpts read from a matching
+// disclosure are eligible for inclusion in a model prompt.
+function productMention(title,q){
+ const others=['聚丙烯酰胺','聚丙烯酸','丙烯酰胺','丙烯酸','丙烯腈','聚乙烯醇','氯乙烯','环氧乙烷','环氧丙烷','乙二醇','甲醇钠','乙醇胺','双氧水','过碳酸钠','碳酸氢钠','碳酸氢铵','磷酸铁锂','磷酸铁','二甲苯','甲苯','氯化苯','苯乙烯','聚苯乙烯','聚酯纤维'];
+ let value=title.toLowerCase();
+ for(const name of others.sort((a,b)=>b.length-a.length))if(q!==name&&name.includes(q))value=value.replaceAll(name,' ');
+ return value.includes(q.toLowerCase())
+}
+async function disclosures(q,read){
+ const params=new URLSearchParams({pageNum:'1',pageSize:'20',column:'szse',tabName:'fulltext',searchkey:q,isHLtitle:'true'});
+ const r=await json('https://www.cninfo.com.cn/new/fulltextSearch/full?'+params,{},6800);
+ if(!Array.isArray(r.announcements)&&r.totalRecordNum!==0)throw Error();
+ const seen=new Set();
+ const docs=(r.announcements||[]).flatMap(a=>{
+  const title=clean(String(a.announcementTitle||'').replace(/<\/?em>/gi,'')).slice(0,128);
+  const key=a.adjunctUrl;
+  if(!/^finalpage\/\d{4}-\d{2}-\d{2}\/\d+\.pdf$/i.test(key)||a.adjunctSize>3400||seen.has(key)||
+    !productMention(title,q)||/套期保值|期货|交割|质押|担保|诉讼|减持|股份变动|监事会|股东大会|股票交易|辞职|独立意见/.test(title))return [];
+  seen.add(key);
+  return [{title,url:'https://static.cninfo.com.cn/'+key,score:Number(/建设|技改|投资|产能|项目|生产|工艺|扩建|改造/.test(title))}]
+ }).sort((a,b)=>b.score-a.score).slice(0,2);
+ const pages=await Promise.allSettled(docs.map(d=>read(d.url,q)));
+ return docs.map((d,i)=>{
+  const match=pages[i].status==='fulfilled'&&pages[i].value;
+  return match?{title:'巨潮资讯 · '+d.title+' · 第'+match.page+'页',url:d.url+'#page='+match.page,text:clean(match.text)}:
+   {title:'巨潮资讯 · '+d.title,url:d.url,text:'未提取到相关正文，点击查看原公告。',linkOnly:true}
+ })
+}
+async function online({term,english,domestic=false},read=announcement){
  if(typeof term!=='string'||!term.trim()||term.length>96)throw Error('请输入具体品种');
  const q=term.trim();
  const keyword=typeof english==='string'&&english.length<=96&&english.trim()||q;
@@ -37,19 +82,7 @@ async function online({term,english,domestic=false,withBaidu=false},key){
  const jobs=[],errors=[];
  const push=(name,job)=>jobs.push({name,job});
  const get=url=>json(url,{},9200,1800000);
- if(withBaidu&&key){
-  push('百度千帆',async()=>{
-   const r=await json('https://qianfan.baidubce.com/v2/ai_search/web_search',{
-    method:'POST',headers:{Authorization:'Bearer '+key,'Content-Type':'application/json'},
-    body:JSON.stringify({messages:[{role:'user',content:q+' 产业链 主要原料 工艺 下游应用 产业规划 行业协会'}],
-     search_source:'baidu_search_v2',edition:'standard',resource_type_filter:[{type:'web',top_k:20}]})
-   },12000);
-   if(!Array.isArray(r.references))throw Error();
-   return r.references.filter(o=>o.title&&o.snippet&&listed(o.url)).slice(0,6).map(o=>({
-    title:new URL(o.url).hostname+' · '+clean(o.title).slice(0,117),text:clean(o.snippet).slice(0,600),url:o.url
-   }))
-  })
- }else if(withBaidu)errors.push('请先单独配置百度千帆搜索密钥');
+ push('巨潮资讯',()=>disclosures(q,read));
  if(!domestic){
   push('PubChem',async()=>{
    const data=await get('https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/name/'+enc(keyword)+'/description/JSON');
@@ -78,6 +111,20 @@ async function online({term,english,domestic=false,withBaidu=false},key){
     return [{title:'Crossref · '+clean(i.title[0]).slice(0,135),url:'https://doi.org/'+i.DOI,text:clean(i.abstract).slice(0,720)}]
    }).slice(0,3)
   });
+  push('Europe PMC',async()=>{
+   const term=keyword.replace(/["\\\r\n]/g,' ').trim();
+   if(!term)return [];
+   const q='TITLE_ABS:"'+term+'" AND HAS_ABSTRACT:Y AND (TITLE_ABS:production OR TITLE_ABS:industrial OR TITLE_ABS:application)';
+   const r=await get('https://www.ebi.ac.uk/europepmc/webservices/rest/search?query='+enc(q)+'&resultType=core&format=json&pageSize=4');
+   return r.resultList.result.flatMap(w=>{
+    const text=clean(w.abstractText);
+    if(!text||!w.title||!/^(\d+|PMC\d+)$/.test(w.id)||!['MED','PMC'].includes(w.source))return [];
+    const index=text.toLowerCase().indexOf(term.toLowerCase());
+    if(index<0)return [];
+    const start=Math.max(0,index-140);
+    return [{title:'Europe PMC · '+(w.pubYear||'')+' '+clean(w.title).slice(0,130),text:(start?'…':'')+text.slice(start,start+635),url:'https://europepmc.org/article/'+w.source+'/'+w.id}]
+   }).slice(0,2)
+  });
   push('维基百科',async()=>{
    const w=await get('https://zh.wikipedia.org/api/rest_v1/page/summary/'+enc(q));
    return w.extract&&w.type!=='disambiguation'?[{title:'维基百科 · '+w.title,url:'https://zh.wikipedia.org/wiki/'+enc(w.title),text:clean(w.extract).slice(0,620)}]:[]
@@ -104,11 +151,9 @@ function parseOutput(text){
 }
 function createModel(profile,storage){
  const file=path.join(profile,'atlas-model-v1.json');
- let ephemeral,searchSession;
- const searchPath=path.join(profile,'atlas-search-v1.key');
- const hasSearch=()=>!!searchSession||fs.existsSync(searchPath);
+ let ephemeral;
  const read=()=>ephemeral||(fs.existsSync(file)?JSON.parse(fs.readFileSync(file,'utf8')):{model:standard});
- const status=()=>{const {model,encrypted}=read();return {model,base,hasSearch:hasSearch(),searchSession:!!searchSession,hasKey:Boolean(encrypted||ephemeral?.key),session:!!ephemeral}};
+ const status=()=>{const {model,encrypted}=read();return {model,base,hasKey:Boolean(encrypted||ephemeral?.key),session:!!ephemeral}};
  const keyOf=old=>{
   if(old.key)return old.key;
   if(old.encrypted){
@@ -119,25 +164,7 @@ function createModel(profile,storage){
  let generating=false;
  return async(cmd,payload={})=>{
   if(cmd==='status')return status();
-  if(cmd==='saveSearch'){
-   const v=payload.key?.trim();
-   if(!/^[!-~]{6,512}$/.test(v))throw Error('请检查百度千帆密钥');
-   if(storage.isEncryptionAvailable()){
-    const tmp=searchPath+'.'+randomUUID();
-    fs.writeFileSync(tmp,storage.encryptString(v),{flag:'wx',mode:0o600});
-    fs.renameSync(tmp,searchPath);searchSession=undefined
-   }else searchSession=v;
-   return status()
-  }
-  if(cmd==='clearSearch'){
-   if(fs.existsSync(searchPath))fs.unlinkSync(searchPath);
-   searchSession=undefined;return status()
-  }
-  if(cmd==='online'){
-   let secret=searchSession;
-   if(payload.withBaidu&&!secret&&hasSearch())try{secret=storage.decryptString(fs.readFileSync(searchPath))}catch{}
-   return online(payload,secret)
-  }
+  if(cmd==='online')return online(payload);
   if(cmd==='clear'){if(fs.existsSync(file))fs.unlinkSync(file);ephemeral=undefined;return status()}
   if(cmd==='save'){
    const model=payload.model?.trim()||standard;
@@ -170,4 +197,4 @@ function createModel(profile,storage){
   }finally{generating=false}
  }
 }
-module.exports={createModel,parseOutput,online,listed};
+module.exports={createModel,parseOutput,online,extractNotice};

@@ -30,13 +30,24 @@ async function exportLibrary(parent,profile,kind,id,api,node){
   for(const {topic} of maps){
    const data=await api('/maps/export?topic='+encodeURIComponent(topic)+(kind==='map'&&node?'&node='+encodeURIComponent(node):''));
    if(data.map.topic!==topic)throw Error('导出主题与查询不一致，请重新打开专题');
-   const name='产业链/'+clean(topic);
+   let name='产业链/'+clean(topic);
+   if(index.topics.some(t=>t.name.toLowerCase()===name.toLowerCase()))name+='-'+createHash('sha256').update(topic).digest('hex').slice(0,12);
    await save(name+'.md',data.wiki);await save(name+'.svg',data.svg);
    await save(name+'.json',{map:data.map,history:data.history});
    index.topics.push({topic,version:data.version,name})
   }
  }
  if(kind==='all'){
+  index.directory=[];
+  let offset=0;
+  await f.mkdir(path.join(target,'产业链','按节点'));
+  do{
+   const {rows,next}=await api('/maps/directory-export?offset='+offset);
+   const name='产业链/按节点/'+String(offset+1).padStart(5,'0')+'.json';
+   await save(name,JSON.stringify(rows));
+   index.directory.push({name,nodes:rows.map(({node,label,topic})=>({node,label,topic}))});
+   offset=next
+  }while(offset!==null);
   let after='',i=0;
   do{
    const batch=await api('/locations',{after:after||undefined});

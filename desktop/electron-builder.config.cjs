@@ -17,7 +17,7 @@ async function afterPack(context){
   fs.rmSync(target,{recursive:true,force:true});
   fs.cpSync(source,target,{recursive:true,verbatimSymlinks:true});
   const req=createRequire(path.join(backend,'package.json'));
-  for(const name of ['pg','@dagrejs/dagre','fflate','@xmldom/xmldom','parse5','fastify','@fastify/static','dotenv','zod','pino','@modelcontextprotocol/sdk/server/index.js']){
+  for(const name of ['pg','unpdf','@dagrejs/dagre','fflate','@xmldom/xmldom','parse5','fastify','@fastify/static','dotenv','zod','pino','@modelcontextprotocol/sdk/server/index.js']){
     const resolved=req.resolve(name);
     const relative=path.relative(target,resolved);
     if(relative.startsWith('..')||path.isAbsolute(relative))throw Error('Packaged dependency resolves outside runtime: '+name);

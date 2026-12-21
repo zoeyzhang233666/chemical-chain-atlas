@@ -48,27 +48,44 @@ it('limits published reading coordinates to the actual shelf edition',()=>{
  expect(centered(atlasMatch('磁铁矿'),maps)?.references?.some(x=>x.asset===figure.asset)).toBe(true);
  expect(officialNotes('纯碱').length).toBeGreaterThan(0);
 });
-it('never discloses search credentials to other sources and tolerates individual outages',async()=>{
+it('searches without a key, permits domestic-only results and never fabricates missing PDF excerpts',async()=>{
  const send=vi.fn(async(url:string,init:any)=>{
-  if(url.startsWith('https://qianfan.baidubce.com/')){
-   expect(init.headers.Authorization).toBe('Bearer local-test');
-   return Response.json({references:[{url:'https://www.miit.gov.cn/public',title:'报告',snippet:'报告摘要'},{url:'https://gov.cn.example.org/',title:'other',snippet:'other'}]})
-  }
   if(init.headers?.Authorization)throw Error('key leak');
+  if(url.startsWith('https://www.cninfo.com.cn/'))return Response.json({announcements:[
+   {announcementTitle:'纯碱扩建',adjunctUrl:'finalpage/2026-04-01/1234.PDF'},
+   {announcementTitle:'纯碱投产',adjunctUrl:'finalpage/2026-03-01/5678.PDF'},
+   {announcementTitle:'纯碱投资',adjunctUrl:'https://bad.example.org/'},
+   {announcementTitle:'纯碱交割',adjunctUrl:'finalpage/2026-02-11/7700.PDF'}
+  ]});
   if(url.includes('pubchem.ncbi.nlm.nih.gov'))return Response.json({InformationList:{Information:[{CID:42,Title:'Sample'},{CID:42,Description:'Example'}]}});
   throw Error('offline')
  });
+ const read=vi.fn(async(url:string)=>url.endsWith('1234.PDF')?{page:3,text:'原料和产能'}:undefined);
  vi.stubGlobal('fetch',send);
- const r=await online({term:'纯碱',withBaidu:true},'local-test');
- expect(r.items).toHaveLength(2);
- expect(r.errors).toHaveLength(3);
+ const r=await online({term:'纯碱'},read);
+ expect(r.items).toHaveLength(3);
+ expect(r.items[0].url).toContain('1234.PDF#page=3');
+ expect(r.items[1].linkOnly).toBe(true);
+ expect(r.errors).toHaveLength(4);
  expect(r.items.every((d:{url:string})=>trustedCitation(d.url))).toBe(true);
- expect(send.mock.calls.slice(1).every(([,opts])=>!opts.headers?.Authorization)).toBe(true);
+ expect(send.mock.calls.every(([,opts])=>!opts.headers?.Authorization)).toBe(true);
+ expect(read.mock.calls.every(([url])=>url.startsWith('https://static.cninfo.com.cn/finalpage/'))).toBe(true);
  send.mockClear();
- await online({term:'纯碱',domestic:true});
- expect(send).not.toHaveBeenCalled();
+ await online({term:'纯碱',domestic:true},read);
+ expect(send).toHaveBeenCalledTimes(1);
+ expect(send.mock.calls[0][0]).toContain('www.cninfo.com.cn/');
+ expect(trustedCitation('https://europepmc.org/article/MED/12345')).toBe(true);
+ expect(trustedCitation('https://europepmc.org/out?target=evil')).toBe(false);
  expect(trustedCitation('https://www.gov.cn.example.org/')).toBe(false);
  expect(trustedCitation('https://example.org@www.gov.cn/')).toBe(false);
  expect(trustedCitation('https://pubchem.ncbi.nlm.nih.gov/compound/10340')).toBe(true);
  expect(trustedCitation('https://doi.org/10.1000/test')).toBe(true)
+})
+it('does not mistake polyacrylamide for polypropylene in disclosures',async()=>{
+ vi.stubGlobal('fetch',vi.fn(async()=>Response.json({announcements:[
+  {announcementTitle:'聚丙烯酰胺建设',adjunctUrl:'finalpage/2026-04-01/1111.PDF'},
+  {announcementTitle:'聚丙烯薄膜建设',adjunctUrl:'finalpage/2026-04-01/2222.PDF'}
+ ]})));
+ const r=await online({term:'聚丙烯',domestic:true},async()=>({page:3,text:'聚丙烯薄膜项目'}));
+ expect(r.items.map((i:{url:string})=>i.url)).toEqual(['https://static.cninfo.com.cn/finalpage/2026-04-01/2222.PDF#page=3'])
 })

@@ -1,6 +1,7 @@
 import {bindShelf,shelf,centered,readingList,officialNotes} from './focus.js';
 import {z} from 'zod';
-import {atlasMatch,branchReading} from './handbook.js';
+import titles from './profession.json' with {type:'json'};
+import {atlasMatch,branchReading,entriesByKey} from './handbook.js';
 import {pool} from '../db/pool.js';
 import {sha} from './epub.js';
 import type {FastifyInstance} from 'fastify';
@@ -16,6 +17,7 @@ const sheet=z.object({
  sections:z.array(z.object({title:clean(50),body:clean(780,40)})).min(3).max(7)
 });
 const professional=new Set(builtins.flatMap(m=>m.references?.map(c=>c.url).filter(Boolean)||[]));
+for(const [,url] of Object.values(titles))professional.add(url);
 export function trustedCitation(v:string){
  if(professional.has(v))return true;
  if(/[<>\\\[\]\s]/.test(v))return false;
@@ -23,7 +25,8 @@ export function trustedCitation(v:string){
   const u=new URL(v);
   if(u.protocol!=='https:'||u.port||u.username||u.password)return false;
   if(/(^|\.)(gov\.cn|edu\.cn|cas\.cn|ac\.cn|cninfo\.com\.cn|sse\.com\.cn|szse\.cn|sinopec\.com|petrochina\.com\.cn|cpcif\.org\.cn|gov|europa\.eu|org\.uk|basf\.com|wacker\.com|dow\.com|arkema\.com)$/i.test(u.hostname))return true;
-  return (u.hostname==='openalex.org'&&/^\/W\d+$/i.test(u.pathname))||
+  return (u.hostname==='europepmc.org'&&/^\/article\/(?:MED\/\d+|PMC\/PMC\d+)$/.test(u.pathname))||
+   (u.hostname==='openalex.org'&&/^\/W\d+$/i.test(u.pathname))||
    (u.hostname==='doi.org'&&/^\/10\.\d{4,9}\/[-a-z0-9._;()/:]+$/i.test(u.pathname))||
    (u.hostname==='zh.wikipedia.org'&&u.pathname.startsWith('/wiki/'))||
    (u.hostname==='pubchem.ncbi.nlm.nih.gov'&&/^\/compound\/\d+$/.test(u.pathname));
@@ -78,7 +81,9 @@ export async function collection(availableOnly=true){
  }),[...books])
 }
 export async function presentation(query:string,node?:string){
- const maps=await collection();
+ return renderedPage(await collection(),query,node)
+}
+function renderedPage(maps:Sheet[],query:string,node?:string){
  const match=atlasMatch(query,node,maps);
  const direct=match.mode==='product'?match.sheet:centered(match,maps);
  const owner=direct||(match.choice&&branchReading(match,match.choice.sheet));
@@ -88,6 +93,18 @@ export async function presentation(query:string,node?:string){
 export function registerMaps(app:FastifyInstance){
  const base='/api/library/maps';
  app.get(base,async()=>{const maps=await collection();return {maps,shelf:shelf(maps)}});
+ // Bounded batches keep whole-library export independent of renderer memory.
+ const directory=[...entriesByKey.values()];
+ app.get(base+'/directory-export',async req=>{
+  const {offset}=z.object({offset:z.coerce.number().int().min(0).max(directory.length)}).parse(req.query);
+  const maps=await collection();
+  const rows=directory.slice(offset,offset+48).map(p=>{
+   const data=renderedPage(maps,p.term,p.key);
+   if(!data)throw Error('未找到目录专题 '+p.key);
+   return {node:p.key,label:p.title,...data,svg:vector(data.map)}
+  });
+  return {rows,next:offset+rows.length<directory.length?offset+rows.length:null}
+ });
  app.get(base+'/export',async req=>{
   const {topic,node}=z.object({topic:z.string().min(1).max(240),node:z.string().regex(/^[as]\d+(\.\d+)*$/).max(70).optional()}).parse(req.query);
   const p=await presentation(topic,node);if(!p)throw Error('未找到专题');

@@ -26,15 +26,14 @@ export function ChainLabel({term=''}:{term?:string}){
  useEffect(()=>{const redraw=()=>set(i=>i+1);window.addEventListener(changed,redraw);return()=>window.removeEventListener(changed,redraw)},[]);
  return <>{!term||findMap(term)||findMap(term,saved)||canFocus(term)||knownMember(term).length||sectorOf(term)?'看产业链':'AI 绘图'}</>
 }
-export function ModelSettings({ready,onSearch}:{ready?:(v:boolean)=>void;onSearch?:(v:boolean)=>void}){
+export function ModelSettings({ready}:{ready?:(v:boolean)=>void}){
  const [value,set]=useState<any>(),[key,fill]=useState(''),[name,select]=useState('deepseek-v4.1-flash'),[message,say]=useState(''),[busy,run]=useState(false);
- const [searchKey,changeSearch]=useState('');
  async function execute(cmd:string){
   run(true);say('');
   try{
-   const v=await model(cmd,cmd==='save'?{key,model:name}:cmd==='saveSearch'?{key:searchKey}:undefined);
+   const v=await model(cmd,cmd==='save'?{key,model:name}:undefined);
    if(cmd==='test'){say(v.found?'密钥有效，模型已列出。':'密钥有效，服务列表未找到此模型。请核对模型名。');return}
-   set(v);select(v.model);fill('');ready?.(v.hasKey);onSearch?.(!!v.hasSearch);changeSearch('');
+   set(v);select(v.model);fill('');ready?.(v.hasKey);
    if(cmd==='save')say(v.session?'密钥仅本次启动可用。':'已在本机加密保存。')
   }catch(e){say(reason(e))}finally{run(false)}
  }
@@ -48,18 +47,12 @@ export function ModelSettings({ready,onSearch}:{ready?:(v:boolean)=>void;onSearc
    <button type="button" className="lib-btn hot" disabled={busy||(!key&&!value?.hasKey)} onClick={()=>execute('save')}>保存设置</button>
    {value?.hasKey&&<><button className="lib-btn" disabled={busy||!!key||name!==value.model} onClick={()=>execute('test')}>测试连接</button><button className="lib-btn" disabled={busy} onClick={()=>execute('clear')}>清除密钥</button></>}
   </div>
-  <div className="lib-row">
-   <label>百度千帆搜索 · 可选<input aria-label="百度千帆搜索密钥" type="password" autoComplete="off" value={searchKey} placeholder={value?.hasSearch?(value.searchSession?'仅本次可用':'已配置'):'与 APIHub 密钥分开'} onChange={e=>changeSearch(e.target.value)}/></label>
-   <button className="lib-btn" disabled={busy||!searchKey} onClick={()=>execute('saveSearch')}>保存搜索密钥</button>
-   {value?.hasSearch&&<button className="lib-btn" disabled={busy} onClick={()=>execute('clearSearch')}>移除搜索密钥</button>}
-   <a className="pn-link" href="https://cloud.baidu.com/doc/qianfan-api/s/Jmwbl4qxs" target="_blank" rel="noreferrer">接入与计费 ↗</a>
-  </div>
   {message&&<small role="status">{message}</small>}
  </div>
 }
 
 type Props={initial:string;nodeKey?:string;projectId?:string;search:(q:string)=>void;trace:(id:string,title:string)=>void};
-type Material=Citation&{text:string};
+type Material=Citation&{text:string;linkOnly?:boolean};
 function cite(s:Citation,trace:Props['trace']){
  if(s.url)return <a href={s.url} target="_blank" rel="noreferrer">{s.title} ↗</a>;
  if(s.event)return <button className="pn-link" onClick={()=>trace(s.event!,s.title)}>{s.title} ↗</button>;
@@ -171,13 +164,12 @@ function Article({sheet,go,maps,search,trace,projectId,query}:{query:string;shee
 function Compose({topic,prior,finish,trace,projectId}:{topic:string;prior?:Sheet;finish:(s:string)=>void}&Pick<Props,'trace'|'projectId'>){
  const [has,ready]=useState(false),[notes,type]=useState(''),[usePrior,include]=useState(!!prior);
  const [web,show]=useState<Material[]>([]),[busy,run]=useState(false),[error,say]=useState(''),[hint,tell]=useState(''),[loading,wait]=useState(false);
- const pinned=useMemo(()=>officialNotes(topic).map(({title,url,text})=>({title,url,text})),[topic]);
+ const pinned=useMemo<Material[]>(()=>officialNotes(topic).map(({title,url,text})=>({title,url,text})),[topic]);
  const [picked,toggle]=useState<Material[]>([]);
  const [term,keyword]=useState(topic),[auto,retrieve]=useState(false),[cn,region]=useState(false);
- const [baidu,permit]=useState(false),[configured,setConfigured]=useState(false);
  const [preview,review]=useState<{draft:Sheet;body:any}>();
  const state=useRef(true);
- useEffect(()=>{state.current=true;void model('status').then(r=>setConfigured(!!r.hasSearch)).catch(()=>{});return()=>{state.current=false}},[]);
+ useEffect(()=>{state.current=true;return()=>{state.current=false}},[]);
  const selected=(item:Material)=><input aria-label={'采用 '+item.title} type="checkbox" checked={picked.includes(item)} onChange={e=>toggle(e.target.checked?[...picked,item]:picked.filter(x=>x!==item))}/>;
  const join=(list:Material[])=>[notes.trim(),...list.map(m=>m.title+'\n'+m.text)].filter(Boolean).join('\n\n');
  const material=join(picked);
@@ -187,7 +179,7 @@ function Compose({topic,prior,finish,trace,projectId}:{topic:string;prior?:Sheet
    const chem=chemistry.find(c=>norm(c.name)===norm(identity(term)));
    const english=chem?.english||({纯碱:'Sodium carbonate',烧碱:'Sodium hydroxide',纯苯:'Benzene'} as Record<string,string>)[term]||
      (term===topic?prior?.aliases.find(x=>/^[a-z -]{5,}$/i.test(x)):undefined);
-   const {items,errors}=await model('online',{term,english,domestic:cn,withBaidu:baidu});
+   const {items,errors}=await model('online',{term,english,domestic:cn});
    if(!state.current)return [];
    show(items);tell([...errors,...(!items.length?['未获得在线摘要，可使用本机资料或更换检索词。']:[])].join(' · '));
    toggle(prev=>prev.filter(x=>!x.url||pinned.includes(x as typeof pinned[number])||forGeneration));
@@ -210,7 +202,7 @@ function Compose({topic,prior,finish,trace,projectId}:{topic:string;prior?:Sheet
    if(!state.current)return;
    const selected=[...picked];
    if(auto){
-    const official=[...pinned,...extra].filter(i=>i.url&&!i.url.includes('wikipedia.org/'));
+    const official=[...pinned,...extra].filter(i=>!i.linkOnly&&i.url&&!i.url.includes('wikipedia.org/'));
     const seen=new Set(selected.map(i=>i.url));
     let count=0;
     for(const item of official){
@@ -258,16 +250,16 @@ function Compose({topic,prior,finish,trace,projectId}:{topic:string;prior?:Sheet
   <textarea value={notes} onChange={e=>type(e.target.value)} maxLength={4300} rows={3} placeholder="例如，关注华东市场，沿原料和配方追到胶带厂。也可粘贴公开资料摘录。"/>
   <details><summary>选择原书段落和 SAG 事件</summary><SourceList query={topic} trace={trace} projectId={projectId} choose={selected}/></details>
   <details open className="pn-web"><summary>查找公开资料</summary>
-    <p>先查国内行业文件、化学品资料和论文摘要。可手动勾选，也可在生成前自动检索。联网只发送检索词及对应英文名。</p>
-    <div className="lib-row"><input className="lib-grow" aria-label="公开资料关键词" value={term} maxLength={96} disabled={busy||loading} onChange={e=>keyword(e.target.value)}/><button className="lib-btn" onClick={()=>online()} disabled={loading||busy||!term.trim()||cn&&!baidu}><Globe2 size={15}/>{loading?'正在查找…':'联网查找'}</button></div>
+    <p>内置国内行业文件可离线查阅。可手动勾选，也可在生成前自动检索。联网只发送检索词及对应英文名。</p>
+    <div className="lib-row"><input className="lib-grow" aria-label="公开资料关键词" value={term} maxLength={96} disabled={busy||loading} onChange={e=>keyword(e.target.value)}/><button className="lib-btn" onClick={()=>online()} disabled={loading||busy||!term.trim()}><Globe2 size={15}/>{loading?'正在查找…':'联网查找'}</button></div>
     <div className="pn-choices"><label><input type="checkbox" checked={auto} disabled={busy} onChange={e=>retrieve(e.target.checked)}/> 生成前检索并采用最多 4 条匹配资料</label>
      <label><input type="checkbox" checked={cn} disabled={busy||loading} onChange={e=>{region(e.target.checked);show([]);tell('');toggle(a=>a.filter(x=>!x.url||pinned.some(p=>p.url===x.url)))}}/> 仅用国内来源</label>
-     <label><input type="checkbox" disabled={!configured||busy} checked={baidu&&configured} onChange={e=>permit(e.target.checked)}/> 百度千帆{configured?'（可能计费）':'（需单独配置）'}</label></div>
-    <small>{cn?'内置文件可离线查阅摘要。开启百度千帆后可搜索政府、高校、研究机构与企业官网。':'PubChem · OpenAlex · Crossref · 维基百科　可独立返回，百科仅供手动选用。'}</small>
+    </div>
+    <small>免密钥检索 · 巨潮资讯公告正文与页码{!cn&&' · PubChem · OpenAlex · Crossref · Europe PMC · 维基百科'}。仅有标题的公告只供查阅，百科需手动勾选。</small>
     {hint&&<small role="status">{hint}</small>}
-    <div className="pn-docs">{[...pinned,...web].map((m,i)=><div key={i}>{selected(m)}<div><a target="_blank" rel="noreferrer" href={m.url}>{m.title} ↗</a><p>{m.text}</p></div></div>)}</div>
+    <div className="pn-docs">{[...pinned,...web].map((m,i)=><div key={i}>{!m.linkOnly&&selected(m)}<div><a target="_blank" rel="noreferrer" href={m.url}>{m.title} ↗</a><p>{m.text}</p></div></div>)}</div>
   </details>
-  <ModelSettings ready={ready} onSearch={v=>{setConfigured(v);if(!v)permit(false)}}/>
+  <ModelSettings ready={ready}/>
   <div className="pn-generate"><div><small>调用 APIHub 时会发送品名、要求、已选资料及勾选的旧版图文{picked.length?'（已选 '+picked.length+' 条）':''}。</small>
   <small>{has?'AI 可能出错，请对照原文核实。':'填入密钥并保存设置后即可生成。'}</small></div>
   <button className="lib-btn hot" disabled={busy||loading||!has||topic.length>48||material.length>12000} onClick={generate}><Sparkles size={16}/>{busy?'正在编写，请稍候…':'生成链图与 Wiki'}</button></div>
