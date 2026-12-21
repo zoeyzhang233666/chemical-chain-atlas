@@ -17,7 +17,7 @@ async function afterPack(context){
   fs.rmSync(target,{recursive:true,force:true});
   fs.cpSync(source,target,{recursive:true,verbatimSymlinks:true});
   const req=createRequire(path.join(backend,'package.json'));
-  for(const name of ['pg','fastify','@fastify/static','dotenv','zod','pino','@modelcontextprotocol/sdk/server/index.js']){
+  for(const name of ['pg','@dagrejs/dagre','fflate','@xmldom/xmldom','parse5','fastify','@fastify/static','dotenv','zod','pino','@modelcontextprotocol/sdk/server/index.js']){
     const resolved=req.resolve(name);
     const relative=path.relative(target,resolved);
     if(relative.startsWith('..')||path.isAbsolute(relative))throw Error('Packaged dependency resolves outside runtime: '+name);
@@ -34,8 +34,9 @@ module.exports = {
   npmRebuild: false,
   afterPack,
   directories: { output: 'release' },
-  files: ['main.cjs', 'preload.cjs', 'runtime.cjs', 'smoke.cjs', 'package.json'],
+  files: ['main.cjs', 'library-export.cjs', 'atlas-model.cjs', 'preload.cjs', 'runtime.cjs', 'smoke.cjs', 'package.json'],
   extraResources: [
+    { from: 'build/resources/SAG-Wiki-LICENSE.txt', to: 'SAG-Wiki-LICENSE.txt' },
     { from: 'build/resources/backend', to: 'backend', filter: ['**/*', '!node_modules/**'] },
     { from: 'build/resources/postgres', to: 'postgres' },
     { from: 'build/resources/SAG-LICENSE.txt', to: 'SAG-LICENSE.txt' },

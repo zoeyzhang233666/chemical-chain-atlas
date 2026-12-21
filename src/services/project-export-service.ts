@@ -184,7 +184,9 @@ export class ProjectExportService {
       ),
       pool.query(
         `
-          select id, document_id, heading, content, raw_content, rank, metadata
+          select id, document_id, heading, content, raw_content, rank, metadata ||
+            coalesce((select jsonb_build_object('epub', jsonb_build_object('book',a.book,'seq',a.seq,'lo',a.lo,'hi',a.hi))
+            from atlas_anchors a where a.chunk=source_chunks.id and a.digest=md5(source_chunks.content)), '{}'::jsonb) as metadata
           from source_chunks
           where source_id = $1
           order by document_id, rank, id

@@ -82,7 +82,7 @@ for (const tool of desktopTools) {
   server.registerTool(tool.name, {
     description: tool.description,
     inputSchema: tool.schema,
-    annotations: { readOnlyHint: true, openWorldHint: false }
+    annotations: { readOnlyHint: tool.name !== "sag_stage_routes", destructiveHint: false, openWorldHint: false }
   }, async (input, extra): Promise<CallToolResult> => {
     try {
       const runtime = await connectToAtlas(extra.signal);

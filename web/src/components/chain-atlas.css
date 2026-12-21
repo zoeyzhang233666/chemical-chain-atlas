@@ -622,7 +622,6 @@ button.chain-atlas-row-main:hover .chain-atlas-node-label {
   background: var(--surface-inset);
 }
 
-.atlas-coverage { color: var(--text-muted); margin-bottom: 8px; font-size: .74rem; }
 .atlas-actions { display: flex; align-items: center; justify-content: end; flex-wrap: wrap; gap: 6px; padding: 3px 6px; }
 .chain-atlas-row .atlas-actions { max-width: max(145px, 58%); }
 @container (max-width: 480px) {

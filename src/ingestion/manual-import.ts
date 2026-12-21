@@ -25,6 +25,7 @@ export interface ManualKnowledgeEvent {
 }
 
 export interface ManualKnowledgeChunk {
+  epub?: unknown;
   key: string;
   heading: string;
   content: string;
@@ -223,6 +224,7 @@ function normalizeExportDocument(
     const content = readString(chunk.rawContent) || readString(chunk.content) || readString(chunk.chunkContent)
       || readString(exportedEvents[0]?.content) || readString(exportedEvents[0]?.eventContent);
     return {
+      epub: chunk.epub ?? chunk.metadata?.epub,
       key: readString(chunk.id) || readString(chunk.systemChunkId) || readString(chunk.key) || String(chunkIndex + 1),
       heading,
       content,
@@ -277,6 +279,7 @@ function normalizeStructuredChunk(value: unknown, index: number): ManualKnowledg
   const eventTitle = readString(eventValue.title) || readString(eventValue.eventTitle) || readString(value.heading) || readString(value.chunkHeading);
   const chunkContent = readString(value.content) || readString(value.rawContent) || readString(value.chunkContent) || readString(eventValue.content) || readString(eventValue.eventContent);
   return {
+    epub: value.epub,
     key: readString(value.key) || readString(value.chunkId) || readString(value.id) || String(index + 1),
     heading: readString(value.heading) || readString(value.chunkHeading) || eventTitle || `切片 ${index + 1}`,
     content: chunkContent,

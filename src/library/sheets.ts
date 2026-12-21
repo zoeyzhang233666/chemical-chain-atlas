@@ -1,0 +1,129 @@
+import {bindShelf,shelf,centered,readingList,officialNotes} from './focus.js';
+import {z} from 'zod';
+import {atlasMatch,branchReading} from './handbook.js';
+import {pool} from '../db/pool.js';
+import {sha} from './epub.js';
+import type {FastifyInstance} from 'fastify';
+import {builtins,findMap,markdown,norm,head,identity,vector,type Sheet,type Citation} from './presentation.js';
+
+const clean=(n:number,min=1)=>z.string().trim().min(min).max(n).refine(s=>!/[<>\x00-\x1f]|!\[|\]\(|\[\[|`/.test(s));
+const title=clean(48).refine(s=>!/[~]/.test(s));
+const label=clean(35).refine(s=>/^.{1,20}(~[^~]{1,14})?$/.test(s)&&!/[→⇒]|^待核|^未知$|^其他$/.test(s)&&s.split('~').length<3);
+const route=z.array(label).min(1).max(8);
+const sheet=z.object({
+ subtitle:clean(60),summary:clean(450,32),
+ up:z.array(route).min(1).max(18),down:z.array(route).min(4).max(48),
+ sections:z.array(z.object({title:clean(50),body:clean(780,40)})).min(3).max(7)
+});
+const professional=new Set(builtins.flatMap(m=>m.references?.map(c=>c.url).filter(Boolean)||[]));
+export function trustedCitation(v:string){
+ if(professional.has(v))return true;
+ if(/[<>\\\[\]\s]/.test(v))return false;
+ try{
+  const u=new URL(v);
+  if(u.protocol!=='https:'||u.port||u.username||u.password)return false;
+  if(/(^|\.)(gov\.cn|edu\.cn|cas\.cn|ac\.cn|cninfo\.com\.cn|sse\.com\.cn|szse\.cn|sinopec\.com|petrochina\.com\.cn|cpcif\.org\.cn|gov|europa\.eu|org\.uk|basf\.com|wacker\.com|dow\.com|arkema\.com)$/i.test(u.hostname))return true;
+  return (u.hostname==='openalex.org'&&/^\/W\d+$/i.test(u.pathname))||
+   (u.hostname==='doi.org'&&/^\/10\.\d{4,9}\/[-a-z0-9._;()/:]+$/i.test(u.pathname))||
+   (u.hostname==='zh.wikipedia.org'&&u.pathname.startsWith('/wiki/'))||
+   (u.hostname==='pubchem.ncbi.nlm.nih.gov'&&/^\/compound\/\d+$/.test(u.pathname));
+ }catch{return false}
+}
+const citation=z.object({
+ asset:z.string().regex(/^[a-f0-9]{64}\.[a-z0-9]{2,6}$/).optional(),
+ match:z.string().max(60).optional(),
+ title:clean(176),
+ event:z.guid().optional(),
+ url:z.string().url().max(900).refine(trustedCitation).optional(),
+ at:z.object({book:z.string().regex(/^[a-f0-9]{64}$/),seq:z.number().int().nonnegative(),lo:z.number().int().nonnegative(),hi:z.number().int().positive()}).optional()
+});
+const input=z.object({references:z.array(citation).max(25).default([]),topic:title,data:sheet,model:z.string().regex(/^[A-Za-z0-9_:+/.-]{1,96}$/),sources:z.array(clean(220)).max(12).default([])});
+export function validateMap(value:unknown){
+ const {topic,model,data,sources,references}=input.parse(value);
+ const original=findMap(topic);
+ const main=original?.topic||identity(topic);
+ // A grade (重质纯碱) may resolve to a family for lookup but remains a valid branch.
+ const lookupOnly=new Set(['糊树脂','重质纯碱','轻质纯碱','重碱','轻碱','液碱','片碱','海水','盐湖','卤水','醚后碳四','醚后C4','电镍','石油苯','加氢苯','涤纶','PP粉','PVC糊','PVC粉','聚氯乙烯糊树脂','聚酯切片','异构级二甲苯','溶剂二甲苯']);
+ const aliases=[main,...(original?.aliases||[]).filter(x=>!lookupOnly.has(x))].map(norm);
+ for(const rows of [data.up,data.down]){
+  const seen=new Set<string>();
+  for(const row of rows){
+   const names=row.map(s=>norm(head(s)));
+   if(names.some(n=>!n||aliases.includes(n))||new Set(names).size!==names.length||seen.has(names.join('/')))throw Error('模型返回的路径重复或自循环，请补充工艺范围后重试');
+   seen.add(names.join('/'))
+  }
+ }
+ if(data.down.filter(r=>r.length>1).length<3||new Set(data.down.map(r=>head(r[0]))).size<2)throw Error('衍生品或终端路径不足，请补充产品类别后重试');
+ const d:Sheet={topic:main,model,references,aliases:original?.aliases||[topic].filter(n=>n!==main),family:original?.family||'自建专题',...data,sources:['根据模型知识和本次提供的参考资料编写，未逐条验证。',...sources]};
+ return d
+}
+const stateKey=(topic:string)=>'map28:'+sha(norm(topic));
+type Store={active:string;revisions:Sheet[]};
+async function log(name:string):Promise<Store>{
+ const row=(await pool.query('select value from atlas_library_state where key=$1',[stateKey(name)])).rows[0];
+ return row?JSON.parse(row.value):{active:'',revisions:[]}
+}
+export async function collection(availableOnly=true){
+ const rows=(await pool.query("select (value::jsonb)->'revisions'->((value::jsonb)->>'active')::int as current from atlas_library_state where key like 'map28:%' order by key")).rows;
+ const maps:Sheet[]=rows.map(r=>r.current).filter(Boolean);
+ const all=maps.length?[...maps,...builtins.filter(b=>!maps.some(m=>norm(m.topic)===norm(b.topic)))]:builtins;
+ if(!availableOnly)return all;
+ const books=new Set((await pool.query('select id from atlas_books')).rows.map(v=>v.id));
+ return bindShelf(all.map(m=>{
+  const refs=m.references?.filter(c=>!c.at||books.has(c.at.book))||[];
+  const seen=new Set(refs.map(c=>c.asset||c.url||JSON.stringify(c.at)));
+  const extra:Citation[]=[...readingList([m.topic],books),...officialNotes(m.topic).map(({title,url})=>({title,url}))];
+  const additions=extra.filter(c=>!seen.has(c.asset||c.url||JSON.stringify(c.at)));
+  return {...m,references:[...refs,...additions]}
+ }),[...books])
+}
+export async function presentation(query:string,node?:string){
+ const maps=await collection();
+ const match=atlasMatch(query,node,maps);
+ const direct=match.mode==='product'?match.sheet:centered(match,maps);
+ const owner=direct||(match.choice&&branchReading(match,match.choice.sheet));
+ if(!owner)return;
+ return {map:owner,topic:owner.topic,source:owner.model?'ai':'editorial',inside:!direct,version:sha(JSON.stringify(owner)).slice(0,12),wiki:markdown(owner,maps)}
+}
+export function registerMaps(app:FastifyInstance){
+ const base='/api/library/maps';
+ app.get(base,async()=>{const maps=await collection();return {maps,shelf:shelf(maps)}});
+ app.get(base+'/export',async req=>{
+  const {topic,node}=z.object({topic:z.string().min(1).max(240),node:z.string().regex(/^[as]\d+(\.\d+)*$/).max(70).optional()}).parse(req.query);
+  const p=await presentation(topic,node);if(!p)throw Error('未找到专题');
+  return {...p,svg:vector(p.map),history:await log(p.topic)}
+ });
+ app.post(base+'/history',async req=>{
+  const {topic}=z.object({topic:title}).parse(req.body);
+  return log(topic)
+ });
+ app.post(base+'/preview',async(req,reply)=>{
+  try{return {map:validateMap(req.body)}}
+  catch(e){return reply.code(422).send({message:e instanceof z.ZodError?'生成的图文格式不完整，请重试。':(e as Error).message})}
+ });
+ app.post(base,async(req,reply)=>{
+  let d:Sheet;
+  try{d=validateMap(req.body)}
+  catch(e){return reply.code(422).send({message:e instanceof z.ZodError?'模型返回的图文不完整或格式不符。请重试或更换模型，原图未变。':(e as Error).message})}
+  d.revision=sha(JSON.stringify(d)).slice(0,16);
+  d.created=new Date().toISOString();
+  // Upsert holds the row lock and appends atomically. Older revisions remain recoverable.
+  await pool.query(`insert into atlas_library_state(key,value) values($1,$2)
+    on conflict(key) do update set value=jsonb_build_object('active','0','revisions',
+    (excluded.value::jsonb->'revisions') || (atlas_library_state.value::jsonb->'revisions'))::text
+    where (atlas_library_state.value::jsonb->'revisions'->0->>'revision') is distinct from $3
+    or (atlas_library_state.value::jsonb->>'active') is distinct from '0'`,[stateKey(d.topic),JSON.stringify({active:'0',revisions:[d]}),d.revision]);
+  return {topic:d.topic}
+ });
+ app.post(base+'/restore',async(req,reply)=>{
+  const {topic,revision}=z.object({topic:title,revision:z.string().max(16)}).parse(req.body);
+  const state=await log(topic);
+  const i=state.revisions.findIndex(s=>s.revision===revision);
+  if(i<0&&!(revision===''&&(findMap(topic)||centered(atlasMatch(topic)))))return reply.code(400).send({message:'未找到该版本'});
+  const selected=i<0?null:String(i);
+  const r=await pool.query(`update atlas_library_state set value=jsonb_set(value::jsonb,'{active}',$2::jsonb)::text where key=$1
+   and ($3='' or value::jsonb->'revisions'->$4::int->>'revision'=$3)`,[stateKey(topic),JSON.stringify(selected),revision,i]);
+  if(!r.rowCount)return reply.code(409).send({message:'版本已变化，请重新打开专题'});
+  return {topic}
+ })
+}

@@ -62,6 +62,34 @@ async function smoke(contents, origin, profile, mode) {
     return response.json();
   }, url, options, status);
 
+
+  if(mode==='library'){
+    await until(()=>evaluate(()=>document.querySelectorAll('.chem-workspace-tabs button').length===5),'Books tab unavailable');
+    const fixture=fs.readFileSync(path.join(profile,'sample.epub')).toString('base64');
+    await evaluate(()=>document.querySelectorAll('.chem-workspace-tabs button')[2].click());
+    await until(()=>evaluate(()=>Boolean(document.querySelector('.lib-page input[type=file]'))),'Missing EPUB input');
+    await evaluate(b64=>{
+      const bytes=Uint8Array.from(atob(b64),s=>s.charCodeAt(0));
+      const transfer=new DataTransfer();
+      transfer.items.add(new File([bytes],'sample.epub',{type:'application/epub+zip'}));
+      const el=document.querySelector('.lib-page input[type=file]');
+      el.files=transfer.files;el.dispatchEvent(new Event('change',{bubbles:true}))
+    },fixture);
+    await until(()=>evaluate(()=>!!document.querySelector('.lib-book')),'Native book import failed');
+    const hit=(await api('/api/library/search',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({query:'原书测试'})})).rows[0];
+    assert(hit?.match==='原书测试');
+    await evaluate(hit=>window.dispatchEvent(new CustomEvent('atlas-library',{detail:{view:'read',at:hit}})),hit);
+    await until(()=>evaluate(()=>document.querySelector('article mark')?.textContent==='原书测试'&&document.querySelector('article img')?.naturalWidth>0),'Native book highlighter/image missing');
+    await evaluate(()=>window.dispatchEvent(new CustomEvent('atlas-library',{detail:{view:'chain',term:'纯碱'}})));
+    await until(()=>evaluate(()=>document.querySelector('.lib-canvas img')?.naturalWidth>0),'SVG failed to render');
+    assert(await evaluate(()=>window.atlasDesktop.chainModel('status').then(r=>!r.hasKey&&r.base==='https://apihub.chem-cloud.cn/v1')));
+    assert(await evaluate(()=>document.querySelectorAll('.pn-paper button').length>25));
+    await evaluate(()=>document.querySelectorAll('.pn-switch button')[1].click());
+    await until(()=>evaluate(()=>document.querySelector('.pn-article h1')?.textContent==='纯碱产业链'),'Wiki unavailable');
+    assert((await api('/api/library/maps')).maps.length>=30);
+    fs.writeFileSync(path.join(profile,'smoke-library.ok'),'passed');return
+  }
+
   if (mode === 'graph') {
     await graphStress(contents, evaluate, api);
     fs.writeFileSync(path.join(profile, 'smoke-graph.ok'), origin + '\n');
@@ -76,7 +104,7 @@ async function smoke(contents, origin, profile, mode) {
     dark: document.documentElement.classList.contains('dark'),
     sidebarChat: /新建对话|New chat/.test(document.querySelector('.chem-sidebar').textContent)
   }));
-  assert.ok([['产业链图谱', '知识资产', '知识超图', 'MCP 接入'], ['Chain atlas', 'Assets', 'Hypergraph', 'MCP connection']]
+  assert.ok([['产业链图谱', '知识资产', '原书库', '知识超图', 'MCP 接入'], ['Chain atlas', 'Assets', 'Books', 'Hypergraph', 'MCP connection']]
     .some(labels => startup.tabs.join() === labels.join()), 'Unexpected workspace tabs');
   assert.equal(startup.active, startup.tabs[0]);
   assert.equal(startup.sidebarChat, false);
@@ -123,7 +151,10 @@ async function smoke(contents, origin, profile, mode) {
     return true;
   }), 'Global settings did not open');
   await until(() => evaluate(() => [...document.querySelectorAll('h2')].some(title => /应用设置|App settings/.test(title.textContent))), 'Settings did not render');
-  assert.equal(await evaluate(() => Boolean(document.querySelector('input[type="password"]'))), false);
+  assert.ok(await evaluate(() => {
+    const fields=document.querySelectorAll('input[type="password"]');
+    return fields.length===1 && fields[0].getAttribute('aria-label')==='APIHub 密钥' && fields[0].value==='' && fields[0].autocomplete==='off'
+  }), 'Settings must only contain a blank APIHub credential input');
   await evaluate(() => [...document.querySelectorAll('main button')].find(button => /^(返回|Back)$/.test(button.textContent.trim())).click());
 
   if (mode === 'write') {
@@ -691,7 +722,7 @@ async function smoke(contents, origin, profile, mode) {
     const title = await evaluate(() => {
       const b=document.querySelector('.chain-atlas-tree .chain-atlas-match[data-subtopics]');
       const style=getComputedStyle(b);
-      if(style.cursor!=='pointer'||parseInt(style.borderRadius)<20||!Number(b.dataset.subtopics) || b.closest('.atlas-actions').querySelectorAll('button').length !== 1) throw Error('Missing pill style or count');
+      if(style.cursor!=='pointer'||parseInt(style.borderRadius)<20||!Number(b.dataset.subtopics) || !b.closest('.atlas-actions').querySelector('button.lib-action')) throw Error('Missing pill style or count');
       const title=b.closest('.chain-atlas-row').querySelector('.chain-atlas-node-label').textContent;
       b.click();
       return title;
@@ -700,7 +731,7 @@ async function smoke(contents, origin, profile, mode) {
     await evaluate(()=>document.querySelector('dialog.atlas-references[open] [data-tab="subtopics"]').click());
     await until(()=>evaluate(()=>Boolean(document.querySelector('dialog.atlas-references[open] .atlas-topic-card .atlas-evidence'))),
       'Packaged topic evidence was not available');
-    await evaluate(()=>document.querySelector('dialog.atlas-references[open] button').click());
+    await evaluate(()=>document.querySelector('dialog.atlas-references[open] button[aria-label="关闭"],dialog.atlas-references[open] button[aria-label="Close"]').click());
     await until(()=>evaluate(()=>!document.querySelector('dialog.atlas-references[open]')),'Could not close subtopics');
   };
   await until(() => evaluate(() => {
@@ -1007,13 +1038,16 @@ async function verifyLibraryMcp(api, profile, project, eventTitle, entityId) {
   try {
     const list = await client.listTools();
     assert.deepEqual(list.tools.map(tool => tool.name).sort(), [
-      'sag_get_chunk', 'sag_get_entity', 'sag_get_event', 'sag_list_projects', 'sag_search'
+      'sag_book_passage', 'sag_chain_research', 'sag_get_chain', 'sag_get_chunk', 'sag_get_entity', 'sag_get_event',
+      'sag_get_route', 'sag_list_projects', 'sag_search', 'sag_search_books', 'sag_stage_routes', 'sag_trace_source'
     ]);
     const call = async (name, args = {}) => {
       const result = await client.callTool({ name, arguments: args });
       assert.ok(!result.isError, JSON.stringify(result.content));
       return JSON.parse(result.content[0].text);
     };
+    assert.equal(list.tools.find(x=>x.name==='sag_stage_routes').annotations.readOnlyHint,false);
+    assert.equal((await call('sag_get_chain',{query:'碳酸钠'})).focus,'纯碱');
     assert.ok((await call('sag_list_projects')).projects.some(item => item.id === project.id));
     const results = await call('sag_search', { query: '沥青' });
     assert.ok(results.matches.some(item => item.id === entityId && item.projectId === project.id));

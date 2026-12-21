@@ -1,5 +1,7 @@
+import {options as chainOptions} from "../library/brief.js";
 import { z } from "zod";
 
+import {proposals} from "../library/research.js";
 export const desktopSearchInput = z.object({
   query: z.string().trim().min(1).max(200).describe("在实体名、事件标题、切片标题和正文中查找的关键词。"),
   projectId: z.guid().optional().describe("可选。仅搜索一个项目。通过 sag_list_projects 取得 ID。"),
@@ -28,6 +30,15 @@ export const desktopTools: Array<{
     example: { query: "沥青" },
     request: (input: Record<string, unknown>) => ({ path: "/api/knowledge/search", body: input })
   },
+  {name:"sag_stage_routes",description:"仅向本机待核区暂存有 HTTPS 依据的产业链候选。需要用户授权补充资料。不会发布或覆盖标准图。",schema:proposals,example:{query:"纯碱",routes:[]},request:input=>({path:"/api/library/stage",body:input})},
+  ...([
+    ["sag_chain_research","获取产业链缺口及联网核查要求，由具备搜索能力的宿主执行。禁止外发本地书籍和私有数据。",z.object({query:z.string().min(1).max(120)}),{query:"纯碱"},"research"],
+    ["sag_search_books","跨 EPUB 原书全文检索，返回书、章节、上下文及定位符。默认按书去重选 4 处，balanced=false 可按正文分页。",z.object({query:z.string().trim().min(1).max(160),book:z.string().optional(),offset:z.number().int().nonnegative().optional(),limit:z.number().int().min(1).max(60).default(4),balanced:z.boolean().default(true)}),{query:"纯碱"},"search"],
+    ["sag_book_passage","读取原书证据前后文，使用原书检索的 book/seq/lo/hi。",z.object({book:z.string(),seq:z.number().int(),lo:z.number().int(),hi:z.number().int(),context:z.number().int().optional()}),{book:"0".repeat(64),seq:0,lo:0,hi:30},"passage"],
+    ["sag_trace_source","从事件、切片、实体查多个原文出处。实体加 otherId 可限定共现证据，不能仅凭共现认定方向。",z.object({entityIds:z.array(z.guid()).min(1).max(5000).optional(),entityId:z.guid().optional(),eventId:z.guid().optional(),chunkId:z.guid().optional(),otherId:z.guid().optional(),offset:z.number().int().optional()}),{entityId:"00000000-0000-0000-0000-000000000000"},"trace"],
+    ["sag_get_chain","优先使用。默认按分支去重取上下游 6 条，direction=up/down 筛方向，branch 筛品种。next 作为 offset 翻页。view=directory 找目录 node，paths 读路径，evidence 查出处，wiki 读文章。品种上下游按查询物料分支，用料与场景仅表示应用或分类，不能当作直接供需。book 用 sag_book_passage，local 与 related 用 sag_trace_source 核实。AI 结果须核验。",z.object({query:z.string().trim().min(1).max(160),view:z.enum(["brief","wiki","paths","directory","evidence"]).optional(),projectId:z.guid().optional(),...chainOptions}),{query:"纯碱"},"chain"],
+    ["sag_get_route","按路线 ID 查证据与限制，传入同一查询词。",z.object({query:z.string().min(1),route:z.string().min(1),projectId:z.guid().optional()}),{query:"纯碱",route:"S6"},"chain"]
+  ] as const).map(([name,description,schema,example,endpoint])=>({name,description,schema,example,request:(input:Record<string,unknown>)=>({path:"/api/library/"+endpoint,body:input})})),
   {
     name: "sag_get_entity",
     description: "按 ID 读取实体及其关联事件。",

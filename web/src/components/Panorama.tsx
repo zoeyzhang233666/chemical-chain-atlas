@@ -1,0 +1,449 @@
+import {branchReading,crossSection,nodeChart,atlasMatch,sectorOf,withContext,contextOf,locations,traceLabel,entriesByKey} from '../../../src/library/handbook';
+import {useState,useEffect,useMemo,useRef,useLayoutEffect,Fragment,type ReactNode} from 'react';
+import {BookOpen,ChevronRight,ChevronLeft,Download,FileSearch,History,Library,Minus,Network,Plus,Scan,Search,Sparkles,Settings2,Globe2,ArrowUpRight} from 'lucide-react';
+import {builtins,findMap,knownMember,directory,head,norm,identity,lookupName,layout,relatives,vector,markdown,type Sheet,type Citation} from '../../../src/library/presentation';
+import chemistry from '../../../src/data/chain-chemicals.json';
+import {bindShelf,centered,canFocus,focusTopics,officialNotes} from '../../../src/library/focus';
+import './panorama.css';
+
+type Bridge={chainModel?:(cmd:string,data?:any)=>Promise<any>;exportLibrary?:(kind:string,id:string,node?:string)=>Promise<string>;libraryBusy?:(flag:boolean)=>void};
+const machine=(window as Window&{atlasDesktop?:Bridge}).atlasDesktop;
+async function model(cmd:string,data?:unknown){
+ if(!machine?.chainModel)throw Error('请在桌面版中使用模型服务');
+ return machine.chainModel(cmd,data)
+}
+function reason(e:unknown){return String(e instanceof Error?e.message:e).replace(/^Error invoking remote method .*?Error: /,'')}
+async function api(path:string,body?:unknown){
+ const r=await fetch('/api/library/'+path,body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{});
+ const j=await r.json().catch(()=>null);
+ if(!r.ok||!j)throw Error(j?.message||j?.error?.message||'本地资料暂时无法读取');
+ return j
+}
+const changed='atlas-sheets-updated';
+let saved:Sheet[]=[];
+export function ChainLabel({term=''}:{term?:string}){
+ const [,set]=useState(0);
+ useEffect(()=>{const redraw=()=>set(i=>i+1);window.addEventListener(changed,redraw);return()=>window.removeEventListener(changed,redraw)},[]);
+ return <>{!term||findMap(term)||findMap(term,saved)||canFocus(term)||knownMember(term).length||sectorOf(term)?'看产业链':'AI 绘图'}</>
+}
+export function ModelSettings({ready,onSearch}:{ready?:(v:boolean)=>void;onSearch?:(v:boolean)=>void}){
+ const [value,set]=useState<any>(),[key,fill]=useState(''),[name,select]=useState('deepseek-v4.1-flash'),[message,say]=useState(''),[busy,run]=useState(false);
+ const [searchKey,changeSearch]=useState('');
+ async function execute(cmd:string){
+  run(true);say('');
+  try{
+   const v=await model(cmd,cmd==='save'?{key,model:name}:cmd==='saveSearch'?{key:searchKey}:undefined);
+   if(cmd==='test'){say(v.found?'密钥有效，模型已列出。':'密钥有效，服务列表未找到此模型。请核对模型名。');return}
+   set(v);select(v.model);fill('');ready?.(v.hasKey);onSearch?.(!!v.hasSearch);changeSearch('');
+   if(cmd==='save')say(v.session?'密钥仅本次启动可用。':'已在本机加密保存。')
+  }catch(e){say(reason(e))}finally{run(false)}
+ }
+ useEffect(()=>{void execute('status')},[]);
+ return <div className="lib-shell pn-settings">
+  <div className="lib-row"><Settings2 size={18}/><strong>产业链生成 · APIHub</strong><span className="lib-grow"/><small>{value?.hasKey?(value.session?'本次可用':'已配置'):'尚未配置'}</small></div>
+  <small>https://apihub.chem-cloud.cn/v1　·　密钥只在本机使用，生成可能产生 API 费用。</small>
+  <div className="lib-row">
+   <label>API Key<input aria-label="APIHub 密钥" type="password" autoComplete="off" value={key} placeholder={value?.hasKey?'已保存，留空保持原值':'粘贴密钥即可使用'} onChange={e=>fill(e.target.value)}/></label>
+   <label>模型<input aria-label="APIHub 模型" value={name} onChange={e=>select(e.target.value)}/></label>
+   <button type="button" className="lib-btn hot" disabled={busy||(!key&&!value?.hasKey)} onClick={()=>execute('save')}>保存设置</button>
+   {value?.hasKey&&<><button className="lib-btn" disabled={busy||!!key||name!==value.model} onClick={()=>execute('test')}>测试连接</button><button className="lib-btn" disabled={busy} onClick={()=>execute('clear')}>清除密钥</button></>}
+  </div>
+  <div className="lib-row">
+   <label>百度千帆搜索 · 可选<input aria-label="百度千帆搜索密钥" type="password" autoComplete="off" value={searchKey} placeholder={value?.hasSearch?(value.searchSession?'仅本次可用':'已配置'):'与 APIHub 密钥分开'} onChange={e=>changeSearch(e.target.value)}/></label>
+   <button className="lib-btn" disabled={busy||!searchKey} onClick={()=>execute('saveSearch')}>保存搜索密钥</button>
+   {value?.hasSearch&&<button className="lib-btn" disabled={busy} onClick={()=>execute('clearSearch')}>移除搜索密钥</button>}
+   <a className="pn-link" href="https://cloud.baidu.com/doc/qianfan-api/s/Jmwbl4qxs" target="_blank" rel="noreferrer">接入与计费 ↗</a>
+  </div>
+  {message&&<small role="status">{message}</small>}
+ </div>
+}
+
+type Props={initial:string;nodeKey?:string;projectId?:string;search:(q:string)=>void;trace:(id:string,title:string)=>void};
+type Material=Citation&{text:string};
+function cite(s:Citation,trace:Props['trace']){
+ if(s.url)return <a href={s.url} target="_blank" rel="noreferrer">{s.title} ↗</a>;
+ if(s.event)return <button className="pn-link" onClick={()=>trace(s.event!,s.title)}>{s.title} ↗</button>;
+ if(s.at)return <button className="pn-link" onClick={()=>window.dispatchEvent(new CustomEvent('atlas-library',{detail:{view:'read',at:s.at}}))}>{s.title} ↗</button>;
+ return s.title
+}
+type Go=(name:string,page?:Page)=>void;
+type Page='auto'|'links'|'local'|'chart'|'wiki'|'compose'|'history';
+function SagButtons({term,projectId}:{term:string;projectId?:string}){
+ const lookup=(kind:'entity'|'event')=>window.dispatchEvent(new CustomEvent('atlas-library',{detail:{view:'sag',term,projectId,kind}}));
+ return <><button className="lib-btn" onClick={()=>lookup('entity')}>查实体</button><button className="lib-btn" onClick={()=>lookup('event')}>相关事件</button></>
+}
+function SourceList({query,projectId,trace,choose}:{query:string;projectId?:string;trace:Props['trace'];choose?:(x:Material)=>ReactNode}){
+ const [value,set]=useState<Material[]>(),[msg,say]=useState('正在检索本机资料…');
+ useEffect(()=>{
+  let live=true;
+  void Promise.allSettled([api('candidates',{query,projectId,compact:true}),api('search',{query,offset:0,limit:6,balanced:true})]).then(([s,b])=>{
+   if(!live)return;
+   const sources:Material[]=s.status==='fulfilled'?s.value.rows.slice(0,4).map((r:any)=>({title:r.document+' · '+r.title,event:r.event,text:r.excerpt})):[];
+   if(b.status==='fulfilled')for(const r of b.value.rows){
+    if(sources.some(s=>s.title===r.title+' · '+r.chapter))continue;
+    sources.push({title:r.title+' · '+r.chapter,at:{book:r.book,seq:r.seq,lo:r.lo,hi:r.hi},text:(r.before+r.match+r.after).replace(/\s+/g,' ').trim()});if(sources.filter(s=>!s.event).length>=4)break
+   }
+   set(sources);say(s.status==='rejected'||b.status==='rejected'?'部分本机资料未能读取。':'本机暂未查到对应段落。')
+  });
+  return()=>{live=false}
+ },[query,projectId]);
+ if(!value?.length)return <small>{msg}</small>;
+ return <div className="pn-docs">{value.map((s,i)=><div key={i}>{choose?.(s)}<div><b>{s.at?cite(s,trace):s.title}</b><p>{s.text}</p>
+  {s.event&&<button className="lib-action" onClick={()=>trace(s.event!,s.title)}>溯源到原书<ArrowUpRight size={13}/></button>}
+ </div></div>)}</div>
+}
+function FocusEvidence({query,node,projectId,trace}:{query:string;node?:string}&Pick<Props,'trace'|'projectId'>){
+ const [value,set]=useState<any>();
+ useEffect(()=>{
+  let live=true;
+  const timer=window.setTimeout(()=>{void api('chain',{query,node,projectId,view:'brief'}).then(r=>{if(live)set(r)}).catch(()=>{if(live)set({})})},110);
+  return()=>{live=false;clearTimeout(timer)}
+ },[query,node,projectId]);
+ if(!value)return <div className="pn-sample"><small>正在查找“{query}”的书中出处…</small></div>;
+ const {book,local,related}=value,ev=related?.[0];
+ if(!book&&!local&&!ev)return null;
+ return <div className="pn-sample">
+   <strong>{query}</strong>
+   {book&&<button title={book.title+' · '+book.excerpt} onClick={()=>window.dispatchEvent(new CustomEvent('atlas-library',{detail:{view:'read',at:{book:book.book,seq:book.seq,lo:book.lo,hi:book.hi}}}))}><b>原书</b>　{book.excerpt}</button>}
+   {local?<button title={local.basis} onClick={()=>trace(local.event,local.relation)}><b>事件原文</b>　{local.relation}</button>:ev&&<button onClick={()=>trace(ev[1],ev[0])}><b>相关事件</b>　{ev[0]}</button>}
+ </div>
+}
+function OriginalFigures({sheet,trace}:{sheet:Sheet;trace:Props['trace']}){
+ const all=sheet.references?.filter(r=>r.asset&&r.at)||[];
+ const [at,change]=useState(0);
+ if(!all.length)return null;
+ const source=all[at]||all[0];
+ return <figure className="pn-original"><div className="lib-row"><b>原书对照</b><span className="lib-grow"/>
+ {all.length>1&&<><button className="lib-btn" aria-label="上一张原图" disabled={!at} onClick={()=>change(at-1)}><ChevronLeft size={14}/></button>
+ {at+1} / {all.length}<button className="lib-btn" aria-label="下一张原图" disabled={at>=all.length-1} onClick={()=>change(at+1)}><ChevronRight size={14}/></button></>}</div>
+ <button className="pn-original-link" title="回到图题与上下文" onClick={()=>window.dispatchEvent(new CustomEvent('atlas-library',{detail:{view:'read',at:source.at}}))}>
+ <img loading="lazy" src={'/api/library/'+source.at!.book+'/file/'+source.asset} alt={source.title}/></button><figcaption>{cite(source,trace)}</figcaption></figure>
+}
+function BookExtracts({sheet,trace}:{sheet:Sheet;trace:Props['trace']}){
+ const [rows,set]=useState<{ref:Citation;before:string;text:string;after:string}[]>([]);
+ useEffect(()=>{
+  let live=true;
+  const refs=(sheet.references||[]).filter(x=>x.at&&!x.asset).slice(0,2);
+  void Promise.all(refs.map(async ref=>{
+   try{
+    const data=await api('passage',{...ref.at,context:170});
+    const before=data.before.split(/[。！？\n]/u).at(-1)?.slice(-92)||'';
+    const after=data.after.split(/[。！？\n]/u)[0].slice(0,150);
+    if(!data.text||data.text.length>260)return [];
+    return [{ref,before,text:data.text,after}]
+   }catch{return []}
+  })).then(r=>{if(live)set(r.flat())});
+  return ()=>{live=false}
+ },[sheet.references]);
+ if(!rows.length)return null;
+ return <section className="pn-facts"><h2>原书对照</h2>{rows.map((r,i)=><p key={i}>{r.before}<mark>{r.text}</mark>{r.after}…<br/>{cite(r.ref,trace)}</p>)}</section>
+}
+
+function Article({sheet,go,maps,search,trace,projectId,query}:{query:string;sheet:Sheet;go:Go;maps:Sheet[]}&Pick<Props,'trace'|'search'|'projectId'>){
+ const related=relatives(sheet,maps);
+ function link(s:string){
+  const targets=related.map(m=>m.topic).filter(n=>n.length>1&&s.includes(n)).sort((a,b)=>b.length-a.length);
+  if(!targets.length)return s;
+  const used=new Set<string>();
+  const parts=s.split(new RegExp('('+targets.map(n=>n.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')).join('|')+')','g'));
+  return parts.map((v,i)=>{
+   if(!targets.includes(v)||used.has(v))return v;
+   used.add(v);return <button key={i} className="pn-link" onClick={()=>go(v,'wiki')}>{v}</button>
+  })
+ }
+ return <div className="pn-scroll"><div className="pn-article"><article>
+  <span className="pn-eyebrow">{sheet.family}　/　产业链 Wiki</span>
+  <h1>{sheet.topic}产业链</h1><p className="pn-lead">{link(sheet.summary)}</p>
+  {query!==sheet.topic&&<details className="pn-evidence"><summary>直接查阅“{query}”的原文与事件</summary><SourceList query={query} projectId={projectId} trace={trace}/></details>}
+  <figure className="pn-overview"><button aria-label="打开完整产业链" onClick={()=>go(sheet.topic,'chart')}><img alt={sheet.topic+'产业链全图'} src={'data:image/svg+xml;charset=utf-8,'+encodeURIComponent(vector(sheet))}/></button><figcaption>产业链全图　·　点图查看各分支</figcaption></figure>
+  <OriginalFigures sheet={sheet} trace={trace}/>{sheet.sections.map((s,i)=><section id={'pn-sec-'+i} key={i}><h2>{s.title}</h2><p>{link(s.body)}</p></section>)}
+  {sheet.references?.some(c=>!!c.support)&&<section className="pn-facts"><h2>对照原书读图</h2>{sheet.references.filter(c=>c.support).map((s,i)=><p key={i}>{s.support}<br/>{cite(s,trace)}</p>)}</section>}
+  <BookExtracts sheet={sheet} trace={trace}/>
+  <section className="pn-notes"><h3>资料与边界</h3>
+  {sheet.sources.map((s,i)=><p key={i}>{s}</p>)}{sheet.references?.filter(s=>!s.support).map((s,i)=><p key={'ref'+i}><span>{s.url?'公开资料':s.asset?'书中原图':s.at?'相关段落':'关联事件'}　</span>{cite(s,trace)}</p>)}{sheet.model&&<p>由 {sheet.model} 辅助编写，请核对关键环节。</p>}</section>
+  {query===sheet.topic&&<details className="pn-evidence"><summary>在书库和 SAG 中继续阅读“{query}”</summary><SourceList query={query} projectId={projectId} trace={trace}/></details>}
+ </article>
+ <aside><h3>本篇导读</h3>{sheet.sections.map((s,i)=><button key={i} onClick={e=>e.currentTarget.closest('.pn-article')?.querySelector('#pn-sec-'+i)?.scrollIntoView({block:'start',behavior:'smooth'})}>{s.title}</button>)}
+  {related.length>0&&<><h3>关联专题</h3><div className="lib-row">{related.map(m=><button key={m.topic} className="lib-action" onClick={()=>go(m.topic,'wiki')}>{m.topic}</button>)}</div></>}
+  <div className="lib-row"><SagButtons term={sheet.topic} projectId={projectId}/></div><button className="lib-btn" onClick={()=>search(sheet.topic)}><FileSearch size={15}/>查原书</button>
+ </aside></div></div>
+}
+function Compose({topic,prior,finish,trace,projectId}:{topic:string;prior?:Sheet;finish:(s:string)=>void}&Pick<Props,'trace'|'projectId'>){
+ const [has,ready]=useState(false),[notes,type]=useState(''),[usePrior,include]=useState(!!prior);
+ const [web,show]=useState<Material[]>([]),[busy,run]=useState(false),[error,say]=useState(''),[hint,tell]=useState(''),[loading,wait]=useState(false);
+ const pinned=useMemo(()=>officialNotes(topic).map(({title,url,text})=>({title,url,text})),[topic]);
+ const [picked,toggle]=useState<Material[]>([]);
+ const [term,keyword]=useState(topic),[auto,retrieve]=useState(false),[cn,region]=useState(false);
+ const [baidu,permit]=useState(false),[configured,setConfigured]=useState(false);
+ const [preview,review]=useState<{draft:Sheet;body:any}>();
+ const state=useRef(true);
+ useEffect(()=>{state.current=true;void model('status').then(r=>setConfigured(!!r.hasSearch)).catch(()=>{});return()=>{state.current=false}},[]);
+ const selected=(item:Material)=><input aria-label={'采用 '+item.title} type="checkbox" checked={picked.includes(item)} onChange={e=>toggle(e.target.checked?[...picked,item]:picked.filter(x=>x!==item))}/>;
+ const join=(list:Material[])=>[notes.trim(),...list.map(m=>m.title+'\n'+m.text)].filter(Boolean).join('\n\n');
+ const material=join(picked);
+ async function online(forGeneration=false){
+  wait(true);tell('');
+  try{
+   const chem=chemistry.find(c=>norm(c.name)===norm(identity(term)));
+   const english=chem?.english||({纯碱:'Sodium carbonate',烧碱:'Sodium hydroxide',纯苯:'Benzene'} as Record<string,string>)[term]||
+     (term===topic?prior?.aliases.find(x=>/^[a-z -]{5,}$/i.test(x)):undefined);
+   const {items,errors}=await model('online',{term,english,domestic:cn,withBaidu:baidu});
+   if(!state.current)return [];
+   show(items);tell([...errors,...(!items.length?['未获得在线摘要，可使用本机资料或更换检索词。']:[])].join(' · '));
+   toggle(prev=>prev.filter(x=>!x.url||pinned.includes(x as typeof pinned[number])||forGeneration));
+   return items as Material[]
+  }catch(e){tell(reason(e));return [] as Material[]}finally{wait(false)}
+ }
+ async function save(body:any){
+  const out=await api('maps',body);
+  window.dispatchEvent(new Event(changed));finish(out.topic)
+ }
+ async function accept(){
+  if(!preview)return;
+  run(true);say('');
+  try{await save(preview.body)}catch(e){say(reason(e))}finally{run(false)}
+ }
+ async function generate(){
+  run(true);say('');machine?.libraryBusy?.(true);
+  try{
+   const extra=auto?await online(true):[];
+   if(!state.current)return;
+   const selected=[...picked];
+   if(auto){
+    const official=[...pinned,...extra].filter(i=>i.url&&!i.url.includes('wikipedia.org/'));
+    const seen=new Set(selected.map(i=>i.url));
+    let count=0;
+    for(const item of official){
+     if(count>=4||seen.has(item.url)||join([...selected,item]).length>12000)continue;
+     // Prefer exact chemical matches, not incidental terms in broad academic abstracts.
+     const c=chemistry.find(x=>norm(x.name)===norm(identity(term)));
+     const words=[term,c?.english,c?.cas,...(term===topic?prior?.aliases||[]:[])].filter(x=>x&&x.length>2);
+     if(!pinned.includes(item as typeof pinned[number])&&!item.title.startsWith('PubChem')&&
+      ![term,...words].some(x=>x&&norm(item.title+' '+item.text).includes(norm(x))))continue;
+     seen.add(item.url);selected.push(item);count++
+    }
+    toggle(selected);
+    if(!selected.some(s=>s.url))throw Error('没有匹配的公开资料。请换词、手动勾选，或取消生成前检索后再试。本次未调用模型。')
+   }
+   const previous=usePrior&&prior?{summary:prior.summary,sections:prior.sections,up:prior.up,down:prior.down}:undefined;
+   const {data,model:name}=await model('generate',{topic,material:join(selected),previous});
+   const sources:string[]=[];
+   const refs=[...selected.map(({text,...item})=>({...item,title:item.title.replace(/[<>`\n\r\t]/g,' ').replace(/\[\[|!\[|\]\(/g,' ').trim().slice(0,172)})),...(usePrior?prior?.references||[]:[])];
+   const references=refs.filter((r,i)=>r.title&&refs.findIndex(x=>x.title===r.title)===i).slice(0,25);
+   if(usePrior&&prior)sources.unshift('参考上版《'+prior.topic+'产业链》');
+   if(notes.trim())sources.push('编写时使用了手动补充的资料。');
+   const body={topic,data,model:name,sources,references};
+   if(prior){
+    const {map}=await api('maps/preview',body);
+    review({draft:map,body})
+   }else await save(body)
+  }catch(e){say(reason(e))}finally{run(false);machine?.libraryBusy?.(false)}
+ }
+ if(preview)return <div className="pn-scroll"><div className="pn-compose pn-preview">
+  <div className="lib-row pn-decision"><strong>修订预览 · {topic}</strong><span className="lib-grow"/>
+   <button className="lib-btn" disabled={busy} onClick={()=>{review(undefined);say('')}}>继续修改</button>
+   <button className="lib-btn" disabled={busy} onClick={()=>finish(topic)}>保留原版</button>
+   <button className="lib-btn hot" disabled={busy} onClick={accept}>满意，保存新版</button></div>
+  {error&&<p role="alert">{error}</p>}
+  <details><summary>对照当前版</summary>{prior&&<><img alt="当前链图" src={'data:image/svg+xml;charset=utf-8,'+encodeURIComponent(vector(prior))}/><p>{prior.summary}</p>{prior.sections.map((s,i)=><p key={i}>{s.body}</p>)}</>}</details>
+  <img alt="修订链图" src={'data:image/svg+xml;charset=utf-8,'+encodeURIComponent(vector(preview.draft))}/>
+  <h2>{topic}产业链</h2><p>{preview.draft.summary}</p>
+  {preview.draft.sections.map((s,i)=><section key={i}><h3>{s.title}</h3><p>{s.body}</p></section>)}
+  {preview.draft.references?.map((r,i)=><p key={i}>{cite(r,trace)}</p>)}
+ </div></div>;
+ return <div className="pn-scroll"><div className="pn-compose">
+  <span className="pn-eyebrow">专题编写</span><h2>{prior?'修订':'生成'}《{topic}产业链》</h2>
+  <p>{prior?'先预览修订，满意后保存。可在图文版本中恢复旧版。':'生成后自动存入本机的「我的专题」，关闭后可直接重开。'}</p>
+  {prior&&<label><input type="checkbox" checked={usePrior} onChange={e=>include(e.target.checked)}/> 加入现有图文，保留原版本</label>}
+  <textarea value={notes} onChange={e=>type(e.target.value)} maxLength={4300} rows={3} placeholder="例如，关注华东市场，沿原料和配方追到胶带厂。也可粘贴公开资料摘录。"/>
+  <details><summary>选择原书段落和 SAG 事件</summary><SourceList query={topic} trace={trace} projectId={projectId} choose={selected}/></details>
+  <details open className="pn-web"><summary>查找公开资料</summary>
+    <p>先查国内行业文件、化学品资料和论文摘要。可手动勾选，也可在生成前自动检索。联网只发送检索词及对应英文名。</p>
+    <div className="lib-row"><input className="lib-grow" aria-label="公开资料关键词" value={term} maxLength={96} disabled={busy||loading} onChange={e=>keyword(e.target.value)}/><button className="lib-btn" onClick={()=>online()} disabled={loading||busy||!term.trim()||cn&&!baidu}><Globe2 size={15}/>{loading?'正在查找…':'联网查找'}</button></div>
+    <div className="pn-choices"><label><input type="checkbox" checked={auto} disabled={busy} onChange={e=>retrieve(e.target.checked)}/> 生成前检索并采用最多 4 条匹配资料</label>
+     <label><input type="checkbox" checked={cn} disabled={busy||loading} onChange={e=>{region(e.target.checked);show([]);tell('');toggle(a=>a.filter(x=>!x.url||pinned.some(p=>p.url===x.url)))}}/> 仅用国内来源</label>
+     <label><input type="checkbox" disabled={!configured||busy} checked={baidu&&configured} onChange={e=>permit(e.target.checked)}/> 百度千帆{configured?'（可能计费）':'（需单独配置）'}</label></div>
+    <small>{cn?'内置文件可离线查阅摘要。开启百度千帆后可搜索政府、高校、研究机构与企业官网。':'PubChem · OpenAlex · Crossref · 维基百科　可独立返回，百科仅供手动选用。'}</small>
+    {hint&&<small role="status">{hint}</small>}
+    <div className="pn-docs">{[...pinned,...web].map((m,i)=><div key={i}>{selected(m)}<div><a target="_blank" rel="noreferrer" href={m.url}>{m.title} ↗</a><p>{m.text}</p></div></div>)}</div>
+  </details>
+  <ModelSettings ready={ready} onSearch={v=>{setConfigured(v);if(!v)permit(false)}}/>
+  <div className="pn-generate"><div><small>调用 APIHub 时会发送品名、要求、已选资料及勾选的旧版图文{picked.length?'（已选 '+picked.length+' 条）':''}。</small>
+  <small>{has?'AI 可能出错，请对照原文核实。':'填入密钥并保存设置后即可生成。'}</small></div>
+  <button className="lib-btn hot" disabled={busy||loading||!has||topic.length>48||material.length>12000} onClick={generate}><Sparkles size={16}/>{busy?'正在编写，请稍候…':'生成链图与 Wiki'}</button></div>
+  {busy&&<progress/>}
+  {(error||topic.length>48||material.length>12000)&&<p role="alert">{error||(topic.length>48?'请在顶部改用简短品名。':'选中的资料过长，请减少摘录。')}</p>}
+ </div></div>
+}
+function Picture({sheet,maps,go,focus,search,trace,projectId,jump,resolve}:{jump?:(s:string)=>void;resolve?:(s:string)=>string;sheet:Sheet;maps:Sheet[];go:Go;focus?:string;search:Props['search'];trace:Props['trace'];projectId?:string}){
+ const g=useMemo(()=>layout(sheet),[sheet]);
+ const [explaining,explain]=useState(false);
+ const [selected,select]=useState(()=>g.nodes.find(n=>n.label===focus)?.id??-1);
+ const [mode,zoom]=useState<number|'fit'|'wide'>(focus&&!sheet.catalog?'wide':'fit');
+ const canvas=useRef<HTMLDivElement>(null),[bounds,set]=useState([1200,600]);
+ const image=useMemo(()=>'data:image/svg+xml;charset=utf-8,'+encodeURIComponent(vector(sheet,g,selected)),[sheet,g,selected]);
+ const drag=useRef<{x:number;y:number;left:number;top:number;moved:boolean}|null>(null);
+ const scale=mode==='wide'?Math.max(.74,Math.min(1.25,bounds[0]/g.width)):mode==='fit'?Math.min(bounds[0]/g.width,bounds[1]/g.height):mode;
+ const current=g.nodes[selected]||g.center;
+ const trail:string[]=[];
+ for(let n=current;n;n=g.nodes[n.parent])trail.push(head(n.label));
+ if(current.depth>0)trail.reverse();
+ const name=head(current.label);
+ const term=resolve?.(name)||name;
+ const other=findMap(term,maps);
+ const linked=!other&&selected>0&&(canFocus(term)||directory(maps)(term).some(m=>m.sheet.topic!==sheet.topic));
+ const backing=!sheet.catalog&&(sheet.references||[]).find(c=>c.support&&c.at&&(current.id===0||c.support.includes(term)));
+ const mentions=sheet.sections.filter(s=>(s.title+s.body).includes(name));
+ const routes=[...sheet.up.map(path=>[...path,sheet.topic]),...sheet.down.map(path=>[sheet.topic,...path])].filter(a=>a.some(x=>head(x)===name));
+ const prev=[...new Set(routes.map(r=>r[r.findIndex(n=>head(n)===name)-1]).filter(Boolean).map(head))];
+ const next=[...new Set(routes.map(r=>r[r.findIndex(n=>head(n)===name)+1]).filter(Boolean).map(head))];
+ useLayoutEffect(()=>{
+  const el=canvas.current!;
+  const observer=new ResizeObserver(()=>set([Math.max(100,el.clientWidth-10),Math.max(100,el.clientHeight-8)]));
+  observer.observe(el);return()=>observer.disconnect()
+ },[]);
+ useLayoutEffect(()=>{
+  const el=canvas.current!;
+  el.scrollTop=Math.round(current.y*scale-el.clientHeight/2);
+  el.scrollLeft=Math.round(current.x*scale-el.clientWidth/2)
+ },[scale,bounds]);
+ return <>
+ <div className="pn-tools">
+  <span>{sheet.family}</span><b>{sheet.topic}</b><span className="lib-grow">{sheet.subtitle}</span>
+  <button title="缩小" aria-label="缩小" onClick={()=>zoom(Math.max(.22,scale/1.17))}><Minus size={15}/></button>
+  <button title="原始尺寸" onClick={()=>zoom(1)}>{Math.round(scale*100)}%</button>
+  <button title="放大" aria-label="放大" onClick={()=>zoom(Math.min(3,scale*1.17))}><Plus size={15}/></button>
+  <button aria-pressed={mode==='fit'} onClick={()=>zoom('fit')}><Scan size={15}/>全图</button>
+  <button aria-pressed={mode==='wide'} onClick={()=>zoom('wide')}>适宽</button>
+ </div>
+ <div className="lib-canvas pn-canvas" ref={canvas}
+  onPointerDown={e=>{if(e.button!==0)return;const el=e.currentTarget;drag.current={x:e.clientX,y:e.clientY,left:el.scrollLeft,top:el.scrollTop,moved:false}}}
+  onPointerMove={e=>{const pos=drag.current;if(!pos||!e.buttons)return;
+   const dx=pos.x-e.clientX,dy=pos.y-e.clientY;
+   if(Math.abs(dx)+Math.abs(dy)>5){pos.moved=true;const el=e.currentTarget;el.setPointerCapture(e.pointerId);el.scrollLeft=pos.left+dx;el.scrollTop=pos.top+dy}}}
+  onPointerCancel={()=>{drag.current=null}} onClick={e=>{if(e.currentTarget===e.target&& !drag.current?.moved)select(-1)}}>
+  <div className="pn-paper" style={{width:g.width*scale,height:g.height*scale}}>
+   <img draggable={false} alt={sheet.topic+'产业链全图'} src={image}/>
+   {g.nodes.map(n=><button type="button" key={n.id} aria-label={head(n.label)} title={n.label.replace('~',' · ')} aria-pressed={selected===n.id}
+     style={{left:(n.x-n.w/2)*scale,top:(n.y-n.h/2)*scale,width:n.w*scale,height:n.h*scale}}
+     onClick={e=>{if(!e.detail||!drag.current?.moved)select(selected===n.id?-1:n.id)}}/>)}
+  </div>
+ </div>
+ {explaining&&selected>=0&&<div className="pn-context"><div className="lib-row"><h3>{name}</h3>
+  {prev.length>0&&<span>{sheet.catalog?"相邻层级":"来自"}　{prev.join('、')}</span>}{next.length>0&&<span>{sheet.catalog?"关联分项":"流向"}　{next.join('、')}</span>}</div>
+  {(mentions[0]||other)&&<p>{other?.summary||mentions[0]?.body}</p>}
+  <details key={name}><summary>查找相关原书和 SAG 事件</summary><SourceList query={term} trace={trace} projectId={projectId}/></details></div>}
+ <div className="pn-trail">
+  {selected>=0?<><button className="lib-btn" onClick={()=>select(-1)}>清除选择</button><div className="lib-grow">{trail.map((t,i)=><Fragment key={i}>{i>0&&<ChevronRight size={13}/>}<span>{t}</span></Fragment>)}</div></>:
+  <span className="lib-grow">{sheet.contextual?'虚线连接用料、品种与应用场景。':sheet.catalog?'虚线表示目录层级与使用场景。':sheet.model?'AI 辅助编写，请核验关键路径。':'沿箭头查看产品流向。'}拖动查看全图，点选节点追踪分支。</span>}
+  {selected>=0&&backing&&<button title={backing.support} className="lib-btn" onClick={()=>window.dispatchEvent(new CustomEvent('atlas-library',{detail:{view:'read',at:backing.at}}))}>原文佐证</button>}
+  {selected>=0&&<button className="lib-btn" onClick={()=>explain(!explaining)}>{explaining?'收起解读':'节点解读'}</button>}
+  <SagButtons term={term} projectId={projectId}/><button className="lib-btn" onClick={()=>search(term)}><FileSearch size={16}/>查原书</button>
+  {jump?<button className="lib-btn hot" onClick={()=>jump(name)}>打开此节点</button>:current.id!==0&&<button className="lib-btn hot" onClick={()=>go(other?.topic||name,other?'chart':linked?'auto':'compose')}>{other?'进入'+other.topic+'专题':linked?'查看该品种':'为此节点生成专题'}</button>}
+ </div></>
+}
+function Versions({d,finish}:{d:Sheet;finish:Go}){
+ const [rows,set]=useState<Sheet[]>(),[error,say]=useState('');
+ useEffect(()=>{void api('maps/history',{topic:d.topic}).then(r=>set(r.revisions)).catch(e=>say(reason(e)))},[d.topic]);
+ async function restore(revision=''){
+  try{await api('maps/restore',{topic:d.topic,revision});window.dispatchEvent(new Event(changed));finish(d.topic)}catch(e){say(reason(e))}
+ }
+ const original=findMap(d.topic)||centered(atlasMatch(d.topic));
+ return <div className="pn-scroll"><div className="pn-compose"><h2>{d.topic} · 图文版本</h2>
+ {rows&&[...rows,...original?[original]:[]].map((s,i)=><div key={i} className="pn-version"><div className="lib-row"><strong>{s.created?new Date(s.created).toLocaleString()+' · '+s.model:'内置版'}</strong>
+ <span className="lib-grow"/>{d.revision===s.revision?<span>当前阅读</span>:<button className="lib-btn" onClick={()=>restore(s.revision)}>使用本版</button>}</div><p>{s.summary}</p></div>)}
+ {error&&<p role="alert">{error}</p>}</div></div>
+}
+export function Panorama({initial,nodeKey,search,trace,projectId}:Props){
+ const [maps,load]=useState<Sheet[]>(()=>builtins.map(d=>({...d,references:d.references?.filter(c=>!c.at)})));
+ const [key,setKey]=useState(nodeKey);
+ const [error,say]=useState(''),[term,open]=useState(lookupName(initial)),[input,type]=useState(lookupName(initial));
+ const [view,tab]=useState<Page>('auto'),[back,remember]=useState<{q:string;page:Page;key?:string}[]>([]);
+ const [lastVersion,version]=useState(0);
+ const [placeIndex,pick]=useState(0);
+ const info=useMemo(()=>atlasMatch(term,key,maps),[maps,term,key]);
+ const direct=findMap(term,maps);
+ const matches=direct?[]:info.branch;
+ const part=matches[placeIndex<1?matches.findIndex(m=>m===info.choice):placeIndex-1];
+ const focus=useMemo(()=>centered(info,maps),[info,maps]);
+ const sheet=direct||(!placeIndex&&focus)||part?.sheet||info.sheet;
+ const loc=info.node||(!direct?info.hits[0]:undefined);
+ const [pos,setPos]=useState(0);
+ useEffect(()=>setPos(0),[loc?.key]);
+ const detail=useMemo(()=>loc?nodeChart(loc,pos):undefined,[loc,pos]);
+ const context=loc?contextOf(loc):undefined;
+ const cross=useMemo(()=>crossSection(info),[info]);
+ const scoped=sheet?withContext(sheet,loc,term):undefined;
+ const chooseLocation=(k:string)=>{
+  const p=entriesByKey.get(k);if(!p)return;go(lookupName(p.term));setKey(k)
+ };
+ const merged=cross?.card&&cross.sources.length>1?cross.card:undefined;
+ const reading=focus|| (scoped?branchReading(info,scoped,cross):undefined);
+ const page=sheet?(view==='auto'?'chart':view==='local'&&!detail||view==='links'&&!merged?'chart':view):'compose';
+ const go:Go=(q,mode='auto')=>{
+  if(!q.trim())return;
+  if(norm(q)!==norm(term))remember(b=>[...b,{q:term,page:view,key}]);
+  if(norm(q)!==norm(term))setKey(undefined);type(q.trim());open(q.trim());pick(0);tab(mode);say('')
+ };
+ useEffect(()=>{
+  let live=true;
+  void api('maps').then(r=>{if(live){saved=r.maps.filter((m:Sheet)=>m.model);load(bindShelf(r.maps,r.shelf||[]));window.dispatchEvent(new Event(changed))}}).catch(e=>{if(live)say(reason(e))});
+  return()=>{live=false}
+ },[lastVersion]);
+ const finish:Go=(topic)=>{go(topic);version(v=>v+1)};
+ async function output(){
+  if(!sheet)return;
+  const displayed=page==='links'&&merged?merged:page==='wiki'&&reading?reading:sheet;
+  try{
+   if(machine?.exportLibrary&&page!=='links'){const dest=await machine.exportLibrary('map',displayed.topic,displayed===focus?loc?.key:undefined);if(dest)window.alert('图、Wiki 和结构化资料已导出至 '+dest);return}
+   const wiki=page==='wiki',a=document.createElement('a');
+   a.download=displayed.topic+(wiki?'.md':'.svg');a.href=URL.createObjectURL(new Blob([wiki?markdown(displayed,maps):vector(displayed)],{type:wiki?'text/markdown':'image/svg+xml'}));a.click();setTimeout(()=>URL.revokeObjectURL(a.href),10000)
+  }catch(e){say(reason(e))}
+ }
+ const composeTopic=direct?.topic||focus?.topic||identity(term);
+ const mode=(target:Page,label:string,icon:ReactNode)=><button className="lib-btn" aria-pressed={target===page} onClick={()=>tab(target)}>{icon}{label}</button>;
+ return <div className="pn-root">
+  <div className="pn-bar">
+   {!!back.length&&<button className="lib-btn" aria-label="上一个专题" onClick={()=>{const prev=back[back.length-1];remember(back.slice(0,-1));open(prev.q);setKey(prev.key);pick(0);type(prev.q);tab(prev.page)}}><ChevronLeft size={16}/></button>}
+   <form onSubmit={e=>{e.preventDefault();go(input)}}>
+    <input className="lib-grow" aria-label="检索产业链" placeholder="输入品种、别名或 CAS" maxLength={100} list="pn-choices" value={input} onChange={e=>type(e.target.value)} onFocus={e=>e.target.select()}/>
+    <datalist id="pn-choices">{maps.map(m=><option key={m.topic} value={m.topic}>{m.aliases.slice(0,2).join(' / ')}</option>)}{focusTopics.map(t=><option key={'focus:'+t} value={t}/>)}</datalist>
+    <button aria-label="查找专题" className="lib-btn" type="submit"><Search size={16}/></button>
+   </form>
+   <select aria-label="全部产业链专题" value="" onChange={e=>go(e.target.value)}>
+    <option value="" disabled>全部专题</option>
+    <optgroup label="品种与用途">{focusTopics.map(t=><option key={t} value={t}>{t}</option>)}</optgroup>
+    {[...new Set(maps.map(m=>m.model?'我的专题':m.family))].map(f=><optgroup key={f} label={f}>{maps.filter(m=>(m.model?'我的专题':m.family)===f).map(m=><option key={m.topic} value={m.topic}>{m.topic}</option>)}</optgroup>)}
+   </select>
+   <span className="lib-grow"/>
+   {sheet&&<div className="pn-switch">{mode('chart','产业链图',<Network size={15}/>)}{cross?.card&&cross.sources.length>1&&mode('links','跨专题',<Network size={15}/>)}{detail&&mode('local','节点图',<Scan size={15}/>)}{mode('wiki','阅读 Wiki',<BookOpen size={15}/>)}</div>}
+   {mode('compose',direct||focus?'AI 修订':'AI 生成',<Sparkles size={15}/>)}
+   {sheet&&<><button className="lib-btn" aria-label="图文版本" title="图文版本" onClick={()=>tab('history')}><History size={16}/></button>
+    {reading?.references?.some(c=>!!c.asset)&&<button className="lib-btn" onClick={()=>{tab('wiki');requestAnimationFrame(()=>document.querySelector('.pn-original')?.scrollIntoView({block:'center'}))}}>原书图</button>}<button className="lib-btn" onClick={output} title="导出本专题"><Download size={15}/>导出</button></>}
+  </div>
+  <nav className="pn-shortcuts"><Library size={15}/>{['丙烯','甲醇','乙烯','纯苯','纯碱','胶黏剂','有机硅','萤石','锂盐','光伏组件','金属切削液','表面活性剂'].map(q=><button key={q} aria-current={sheet?.topic===q} onClick={()=>go(q)}>{q}</button>)}</nav>
+  {sheet&&page!=='compose'&&page!=='history'&&(key||!direct)&&<div className="pn-in pn-locate">
+   <strong>{page==='local'&&loc?traceLabel(loc):direct?'专题':focus?.contextual?'工艺与应用':focus?'品种与用途':'分支定位'}</strong>
+   {context&&loc?<><span title={context.names.join(' / ')}>{context.names.slice(-3).join(' › ')}</span>
+   {info.hits.length>1&&<select aria-label="切换使用场景" value={loc.key} onChange={e=>chooseLocation(e.target.value)}>{info.hits.map(p=><option key={p.key} value={p.key}>{contextOf(p).names.slice(-3).join(' › ')}</option>)}</select>}</>:<span>{term}</span>}
+   {page==='local'&&detail&&detail.total>16&&<>
+    <button disabled={!pos} onClick={()=>setPos(Math.max(0,pos-16))}>上一组</button>
+    <span>{pos+1}–{Math.min(detail.total,pos+16)} / {detail.total}</span>
+    <button disabled={detail.total<=pos+16} onClick={()=>setPos(pos+16)}>下一组</button></>}
+
+   {part&&matches.length>1&&<select aria-label="切换相关专题" value={focus&&!placeIndex?-1:matches.indexOf(part)} onChange={e=>{pick(Number(e.target.value)+1);tab('chart')}}>{focus&&<option value={-1}>以{term}为中心</option>}{matches.map((m,i)=><option key={i} value={i}>{m.sheet.topic}</option>)}</select>}
+   {page==='links'&&cross?.card&&<small>切换专题回到原图。{cross.card.up.length+cross.card.down.length<cross.paths.length?'组合投入或余下分支请查原图。':''}</small>}
+   {loc&&loc.family!==sheet.topic&&<button onClick={()=>go(loc.family)}>看{loc.family}全图</button>}
+   <button onClick={()=>search(term)}>查“{term.slice(0,12)}”原书</button>
+  </div>}
+  {info.mode==='sector'&&['chart','local','wiki'].includes(page)&&<FocusEvidence key={term+key} query={term} node={key} projectId={projectId} trace={trace}/>}
+  {error&&<p role="alert">{error}</p>}
+  {page==='compose'?<Compose key={composeTopic} topic={composeTopic} prior={direct||focus} finish={finish} trace={trace} projectId={projectId}/>:sheet&&(
+   page==='links'&&cross?.card?<Picture key={'links'+term} sheet={cross.card} maps={maps} go={go} focus={term} search={search} trace={trace} projectId={projectId}/>:
+   page==='local'&&detail?<Picture key={'place'+loc!.key+':'+pos} sheet={detail.card} maps={maps} focus={detail.focus} go={go} search={search} trace={trace} projectId={projectId}
+    resolve={name=>detail.names.get(name)?.term||name} jump={name=>{const target=detail.names.get(name);if(target)chooseLocation(target.key)}}/>:
+   page==='wiki'?<Article query={term} key={sheet.topic+term} sheet={reading!} go={go} maps={maps} trace={trace} search={search} projectId={projectId}/>:
+   page==='history'?<Versions d={sheet} finish={finish}/>:<Picture key={term+sheet.topic+(sheet.revision||'')} sheet={sheet} maps={maps} focus={sheet===focus?undefined:part?.label} go={go} search={search} trace={trace} projectId={projectId}/>
+  )}
+ </div>
+}

@@ -11,7 +11,7 @@ protocol.registerSchemesAsPrivileged([
 ]);
 
 const smokeMode = process.env.SAG_V1_SMOKE_DATA &&
-  process.argv.find(arg => /^--desktop-smoke=(write|read|upgrade|graph)$/.test(arg))?.split('=')[1];
+  process.argv.find(arg => /^--desktop-smoke=(write|read|upgrade|graph|library)$/.test(arg))?.split('=')[1];
 app.setName(productName);
 const profile = smokeMode
   ? path.resolve(process.env.SAG_V1_SMOKE_DATA)
@@ -40,6 +40,39 @@ ipcMain.handle('atlas:copy-mcp-config', (event, text) => {
   clipboard.writeText(text);
 });
 
+
+let booksWriting=0,exporting=false;
+function trusted(event){
+ return event.sender===window?.webContents&&event.senderFrame?.parent===null&&isAppUrl(event.senderFrame.url)
+}
+const chainModel=require('./atlas-model.cjs').createModel(profile,require('electron').safeStorage);
+ipcMain.handle('atlas:model',async(event,cmd,data)=>{
+ if(!trusted(event))throw Error('仅限本机应用调用');
+ return chainModel(cmd,data)
+});
+ipcMain.handle('atlas:copy-library',(event,text)=>{
+ if(!trusted(event)||typeof text!=='string'||text.length>1000000)throw Error('无法复制，请缩短所选文字');
+ clipboard.writeText(text)
+});
+ipcMain.on('atlas:books-active',(event,busy)=>{
+ if(trusted(event))booksWriting=Math.max(0,booksWriting+(busy?1:-1))
+});
+ipcMain.handle('atlas:export-library',async(event,kind,id,node)=>{
+ if(!trusted(event)||!runtime||exporting)throw Error('当前无法导出');
+ exporting=true;
+ try{
+  const {canceled,filePaths}=await dialog.showOpenDialog(window,{title:'选择导出目录',properties:['openDirectory','createDirectory']});
+  if(canceled||!filePaths.length)return '';
+  const api=async(route,body)=>{
+   const r=await fetch(runtime.origin+'/api/library'+route,{method:body?'POST':'GET',headers:{'X-SAG-Desktop-Token':runtime.token,...(body?{'Content-Type':'application/json'}:{})},body:body?JSON.stringify(body):undefined,redirect:'error'});
+   if(!r.ok)throw Error('资料导出未完成 '+r.status+' '+route);
+   return r.json()
+  };
+  return await require('./library-export.cjs').exportLibrary(filePaths[0],profile,kind,id,api,node)
+ }finally{exporting=false}
+});
+
+
 let writing = false;
 ipcMain.on('atlas:writing', (event, busy) => {
   if (event.sender === window?.webContents && !event.senderFrame?.parent &&
@@ -47,7 +80,7 @@ ipcMain.on('atlas:writing', (event, busy) => {
 });
 
 function allowExit() {
-  if (!writing || smokeMode || !window || window.isDestroyed()) return true;
+  if ((!writing && !booksWriting && !exporting) || smokeMode || !window || window.isDestroyed()) return true;
   const choice = dialog.showMessageBoxSync(window, {
     type: 'warning', title: productName, message: '文档操作尚未完成',
     detail: '现在退出会中断导入或删除。已经完成的操作会保留，未完成的部分需要重新核对。',

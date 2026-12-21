@@ -1,3 +1,4 @@
+import {Entry} from "./Library";
 import { PageNumber, Highlight } from "./MentionDialog";
 import { matchLabel } from "../lib/search-field";
 import { Component, useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
@@ -1420,6 +1421,7 @@ function ProjectGraphCanvas(props: GraphProps) {
         {sceneUnavailable && <span className="text-xs text-muted-foreground" role="status">
           {graphText(props.language, "当前设备无法使用 3D，已返回 2D。", "3D is unavailable on this device. Returned to 2D.")}
         </span>}
+        <Entry term={graphQuery || props.focus?.query} chain/><Entry term={graphQuery || props.focus?.query}/>
       </div>
       <div className="pointer-events-auto relative mt-2 w-full max-w-[520px]">
         <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
@@ -1568,6 +1570,7 @@ function ProjectGraphCanvas(props: GraphProps) {
         onNodesChange={onNodesChange}
         onEdgesChange={onEdgesChange}
         onNodeClick={onNodeClick}
+        onEdgeClick={(_,edge)=>{const id=edge.data?.entityId;if(id) props.onOpenEvent(edge.source===id?edge.target:edge.source)}}
         onNodeDoubleClick={onNodeDoubleClick}
         onPaneClick={() => setSelectedNodeId(null)}
         fitView

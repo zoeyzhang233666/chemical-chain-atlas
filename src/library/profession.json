@@ -1,0 +1,142 @@
+{
+ "oxy": [
+  "OxyChem · 1,2-二氯乙烷及氯乙烯",
+  "https://www.oxy.com/siteassets/documents/chemicals/products/chlorinated-organics/edc.pdf#page=4"
+ ],
+ "f": [
+  "Chemours · R-410A 和 R-407C 混合制冷剂",
+  "https://www.chemours.com/en/-/media/files/freon/freon-410a-407c-push-bulletin.pdf?rev=e72fcf56cfe84370a5f19799b32833d1#page=2"
+ ],
+ "polyol": [
+  "BASF · 异氰酸酯和聚氨酯原料",
+  "https://www.basf.com/global/en/investors/calendar-and-publications/factbook/segments/materials/monomers"
+ ],
+ "sio": [
+  "Wacker · 气相二氧化硅的制备与应用",
+  "https://www.wacker.com/h/zh-cn/medias/HDK-N20-CN-en-2024.06.11.pdf#page=1"
+ ],
+ "surfac": [
+  "Stepan · 非离子表面活性剂的应用",
+  "https://www.stepan.com/products-markets/product/BIOSOFTE847.html"
+ ],
+ "chelate": [
+  "BASF · EDTA 盐的络合与清洗应用",
+  "https://promo.basf.com/campaign/Projetos/Melhorias_DCXSA_AR/Documentos/Trilon%20B%20LQ/Trilon%20B%20-%20Technical%20Information.pdf#page=1"
+ ],
+ "flm": [
+  "美国环保署 · 壬基酚聚氧乙烯醚的使用领域",
+  "https://www.epa.gov/ingredients-used-pesticide-products/inert-reassessment-document-nonylphenol-ethoxylates"
+ ],
+ "ore": [
+  "美国地质调查局 · 铁矿来源与钢铁产业",
+  "https://www.usgs.gov/centers/national-minerals-information-center/iron-ore-statistics-and-information"
+ ],
+ "cal": [
+  "美国石灰协会 · 石灰石与石灰窑",
+  "https://www.lime.org/how-is-lime-made/"
+ ],
+ "alc": [
+  "Roquette · 食品加工中的糖醇",
+  "https://www.roquette.com/food-nutrition/our-ingredients/polyols"
+ ],
+ "met": [
+  "美国地质调查局 · 锌矿与锌的用途",
+  "https://www.usgs.gov/centers/national-minerals-information-center/zinc-statistics-and-information"
+ ],
+ "hyd": [
+  "液化空气 · 工业气体的使用环节",
+  "https://www.airliquide.com/group/activities/large-industries"
+ ],
+ "pv": [
+  "美国能源部 · 光伏供应链",
+  "https://www.energy.gov/cmei/systems/solar-photovoltaics-supply-chain-review-report"
+ ],
+ "pig": [
+  "BASF · Irganox 1010 的应用",
+  "https://www.basf.com/us/en/products/dispersions-resins-additives/products/irganox/irganox-1010"
+ ],
+ "pvc": [
+  "欧洲增塑剂协会 · 常见增塑剂类别",
+  "https://www.plasticisers.org/about-plasticisers/types-of-plasticisers/"
+ ],
+ "brom": [
+  "美国地质调查局 · 溴资源与用途",
+  "https://pubs.usgs.gov/periodicals/mcs2026/mcs2026-bromine.pdf#page=1"
+ ],
+ "ref": [
+  "美国能源信息署 · 原油加工与馏分",
+  "https://www.eia.gov/energyexplained/oil-and-petroleum-products/refining-crude-oil-the-refining-process.php"
+ ],
+ "he": [
+  "美国地质调查局 · 氦及稀有气体",
+  "https://www.usgs.gov/centers/national-minerals-information-center/helium-and-rare-gases-statistics-and-information"
+ ],
+ "li": [
+  "美国能源部 · 锂电池构成与新材料",
+  "https://www.energy.gov/cmei/ammto/breaking-it-down-next-generation-batteries"
+ ],
+ "batt": [
+  "美国能源部 · 储能电池供应链与正极体系",
+  "https://www.energy.gov/sites/default/files/2022-02/Energy%20Storage%20Supply%20Chain%20Report%20-%20final_0.pdf#page=17"
+ ],
+ "ely": [
+  "华一新能源 · 电解液添加剂与锂盐",
+  "https://reportdocs.static.szse.cn/UpFiles/rasinfodisc1/202206/RAS_202206_000181A6C44F713FE047DE419ACDF23F.pdf#page=82"
+ ],
+ "sil": [
+  "SUMCO · 单晶生长与晶圆加工",
+  "https://www.sumcosi.com/english/products/process/"
+ ],
+ "silox": [
+  "瓦克 · 硅材料与应用",
+  "https://www.wacker.com/h/medias/7461-EN.pdf#page=14"
+ ],
+ "mbs": [
+  "阿科玛 · MBS 抗冲改性剂",
+  "https://plasticadditives.arkema.com/assets/arkema/Ak_Fiches_RV_v10_0410_ClearstrengthC320.pdf#page=1"
+ ],
+ "fdca": [
+  "Avantium · FDCA 与 PEF",
+  "https://avantium.com/products-technologies/releaf-and-fdca/"
+ ],
+ "mn": [
+  "美国地质调查局 · 锰资源与应用",
+  "https://www.usgs.gov/centers/national-minerals-information-center/manganese-statistics-and-information"
+ ],
+ "wt": [
+  "美国环保署 · 饮用水处理工艺",
+  "https://www.epa.gov/sdwa/overview-drinking-water-treatment-technologies"
+ ],
+ "pla": [
+  "NatureWorks · 生物基聚乳酸路线",
+  "https://natureworksllc.com/technologies-and-products/ingeo-technology"
+ ],
+ "ptfe": [
+  "科慕 · 聚四氟乙烯加工与应用",
+  "https://www.chemours.com/en/-/media/files/teflon/teflon-ptfe-605xt-x-product-info.pdf#page=1"
+ ],
+ "copper": [
+  "美国地质调查局 · 铜及其应用",
+  "https://www.usgs.gov/centers/national-minerals-information-center/copper-statistics-and-information/"
+ ],
+ "gr": [
+  "美国地质调查局 · 石墨等矿物资源",
+  "https://pubs.usgs.gov/publication/sir20265081/full"
+ ],
+ "co": [
+  "美国能源部 · 气化与合成气",
+  "https://www.energy.gov/sites/default/files/2025-03/FECM%E2%80%99s%20Gasification%20Systems%20Program%20Fact%20Sheet.pdf#page=1"
+ ],
+ "dye": [
+  "CottonWorks · 纺织品印花与染料",
+  "https://cottonworks.com/learning-hub/printing/cotton-textile-printing-basics/"
+ ],
+ "talc": [
+  "美国地质调查局 · 滑石用途",
+  "https://pubs.usgs.gov/of/1995/0586/report.pdf#page=18"
+ ],
+ "clay": [
+  "美国地质调查局 · 黏土与矿床",
+  "https://pubs.usgs.gov/info/clays/"
+ ]
+}

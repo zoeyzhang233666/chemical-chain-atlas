@@ -1,3 +1,6 @@
+import {ModelSettings} from "./components/Panorama";
+import {Entry,LibraryHost,Shelf} from "./components/Library";
+import {BookOpen} from "lucide-react";
 import type { AtlasKnowledgeOpenInput } from "./components/ChainAtlasWorkspace";
 import { MentionDialog, TextResults, Highlight } from "./components/MentionDialog";
 import {
@@ -97,7 +100,7 @@ import {
 
 const ChainAtlasWorkspace = lazy(() => import("./components/ChainAtlasWorkspace"));
 
-type DatabaseView = "atlas" | "documents" | "graph";
+type DatabaseView = "atlas" | "documents" | "graph" | "books";
 type WorkspaceTab = DatabaseView | "mcp";
 type WorkspaceView = WorkspaceTab | "settings";
 type ResultView = "overview" | "chunks" | "events" | "entities" | "search";
@@ -1263,6 +1266,7 @@ function AppShell() {
         } as CSSProperties
       }
     >
+      <LibraryHost />
       <ProjectRail
         projects={projects}
         selectedProjectId={selectedProjectId}
@@ -1387,7 +1391,7 @@ function AppShell() {
                   onClose={() => setWorkspaceView(lastDatabaseView.current)}
                 />
               </section>
-            ) : workspaceView === "documents" ? (
+            ) : workspaceView === "books" ? <Shelf/> : workspaceView === "documents" ? (
               <ProjectDocumentsWorkspace
                 project={selectedProject}
                 documents={visibleDocuments}
@@ -2012,6 +2016,7 @@ function MainWorkspaceTabs(props: {
   }> = [
     { value: "atlas", label: t("产业链图谱", "Chain atlas"), icon: ListTree },
     { value: "documents", label: t("知识资产", "Assets"), icon: Database },
+    { value: "books", label: t("原书库", "Books"), icon: BookOpen },
     { value: "graph", label: t("知识超图", "Hypergraph"), icon: Network },
     { value: "mcp", label: t("MCP 接入", "MCP connection"), icon: Plug },
   ];
@@ -5678,6 +5683,7 @@ function SettingsPanel(props: {
           </label>
         </CardContent>
       </Card>
+      <ModelSettings />
       <ThemeSettingsCard />
     </div>
   );
@@ -5978,6 +5984,7 @@ function EventDetailPanel({
   const categoryLabel = normalizeEventCategory(detail.event.category, uncategorized);
   return (
     <div className="space-y-4">
+      <Entry trace={{eventId:detail.event.id,label:detail.event.title}}/>
       <PanelInfo
         label={t("所属文档", "Source document")}
         value={detail.document?.title ?? t("未知文档", "Unknown document")}
@@ -5999,9 +6006,11 @@ function EventDetailPanel({
             <EmptyLine text={t("暂无关联实体。", "No related entities.")} />
           ) : (
             detail.entities.map((entity) => (
+              <div key={entity.id} className="lib-row">
               <button key={entity.id} onClick={() => onOpenEntity(entity.id)}>
                 <Badge><RichTextFragment text={entity.name} /></Badge>
               </button>
+              <Entry trace={{eventId:detail.event.id,entityId:entity.id,label:entity.name}}>关系证据</Entry></div>
             ))
           )}
         </div>
@@ -6202,6 +6211,7 @@ function EntityDetailPanel({
 
   return (
     <div className="space-y-4">
+      <div className="lib-row"><Entry trace={{entityIds:allEntityDetails.map(x=>x.entity.id),label:detail.entity.name}}/><Entry chain term={detail.entity.name}/><Entry term={detail.entity.name}/></div>
       {showAggregateChrome && (!isAtlasKnowledge || resolvedChemical) ? (
         <div className="rounded-xl border border-border bg-muted/20 p-3">
           {resolvedChemical ? (
@@ -6600,6 +6610,7 @@ function CitationDetailPanel({ citation }: { citation: AnswerCitation }) {
   const { t } = useI18n();
   return (
     <div className="space-y-4">
+      {citation.chunkId&&<Entry trace={{chunkId:citation.chunkId}}/>}
       <PanelInfo
         label={t("切片标题", "Chunk title")}
         value={

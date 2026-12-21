@@ -1,3 +1,4 @@
+import {registerBooks} from "../library/books.js";
 import fs from "node:fs";
 import path from "node:path";
 import type { Readable } from "node:stream";
@@ -314,6 +315,7 @@ export function buildHttpServer() {
     };
   });
 
+  if (process.env.SAG_DESKTOP_MCP_PROFILE && desktopToken) registerBooks(app);
   app.get("/api/projects", async (request) => {
     const query = request.query as { limit?: string; cursor?: string; includeArchived?: string };
     return {

@@ -261,7 +261,7 @@ function indexTree(input: { version: string; roots: AtlasNode[] }, changes: Supp
       throw new Error(`Unknown atlas relation ${node.relation}`);
     }
     const chemical = chemicalFor(node) ?? undefined;
-    const clean = cleanLabel(node.label);
+    const clean = cleanLabel(node.label) || node.label.replace(/^注[：:]\s*/u, "").trim();
     const label = chemical?.name ?? clean;
     const terms = node.literal ? [clean] : chemical ? chemicalIdentityTerms(chemical) : entityTerms(clean, node.code);
     const result: ChainNode = {

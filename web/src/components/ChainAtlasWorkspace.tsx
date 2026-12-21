@@ -1,3 +1,4 @@
+import {Entry} from "./Library";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowDownRight,
@@ -222,8 +223,9 @@ export default function ChainAtlasWorkspace({ project, ...actions }: Actions & {
     const matches = index.direct.get(item.id) ?? [];
     const children = index.below.get(item.id)?.size;
     const ready = lookup.projectId === projectId && atlasKeys(item).every(term => lookup.terms.has(term));
-    if (!ready && !failed) return <span className="atlas-secondary">{t("查询中…", "Checking…")}</span>;
+    if (!ready && !failed) return <div className="atlas-actions"><Entry chain nodeKey={(track==='source'?'s':'a')+item.id} term={item.chemical?.name||item.label} projectId={projectId}/><span className="atlas-secondary">{t("查询中…", "Checking…")}</span></div>;
     return <div className="atlas-actions">
+      <Entry chain nodeKey={(track==='source'?'s':'a')+item.id} term={item.chemical?.name||item.label} projectId={projectId}/>
       <button type="button" className="atlas-pill chain-atlas-match" aria-haspopup="dialog"
         data-direct={matches.length || undefined} data-subtopics={children || undefined}
         aria-label={t("查看知识 ", "View knowledge ") + item.label}
@@ -276,7 +278,9 @@ export default function ChainAtlasWorkspace({ project, ...actions }: Actions & {
               onClick={() => searchResult ? locate(item) : toggleNode(item)}>
               {rowContent}
             </button>
-          ) : <span className="chain-atlas-row-main">{rowContent}</span>}
+          ) : <button type="button" className="chain-atlas-row-main" onClick={() =>
+            window.dispatchEvent(new CustomEvent('atlas-library',{detail:{view:'chain',term:item.chemical?.name||item.label,
+              nodeKey:(track==='source'?'s':'a')+item.id,projectId}}))}>{rowContent}</button>}
           {renderMatchAction(item)}
         </div>
         {!searchResult && open && branch ? (
@@ -288,11 +292,9 @@ export default function ChainAtlasWorkspace({ project, ...actions }: Actions & {
 
   const directory = (
           <div className="chain-atlas-scroll" ref={content}>
-            <div className="atlas-coverage" role="status">
-              {failed ? t("部分匹配未完成", "Lookup incomplete") : complete ?
-                t(`共 ${atlas.entries.length} 个节点 · ${index.direct.size} 个命中名称或分项 · ${[...index.below.keys()].filter(k => !index.direct.has(k)).length} 个仅下级有知识`,
-                  `${atlas.entries.length} nodes · ${index.direct.size} named matches · ${[...index.below.keys()].filter(k => !index.direct.has(k)).length} with subtopics only`)
-                : t("正在核对实体与下级分类…", "Checking entities and subtopics…")}
+            <div className="pn-landing"><b>产业链图与 Wiki</b>
+              {["丙烯","甲醇","纯碱","有机硅","锂离子电池","金属切削液"].map(name=><Entry key={name} chain term={name} projectId={projectId}>{name}</Entry>)}
+              <Entry chain term={searchTerm||"丙烯"} projectId={projectId}>{searchTerm?"查看或生成专题":"浏览全部"}</Entry>
             </div>
             <div className="chain-atlas-section-heading">
               <div>
@@ -350,7 +352,7 @@ export default function ChainAtlasWorkspace({ project, ...actions }: Actions & {
 
   return (
     <section className="chain-atlas" aria-labelledby="chain-atlas-title">
-      {browse ? <AtlasReferences key={browse.item.id} item={browse.item} projectId={projectId}
+      {browse ? <AtlasReferences track={track} key={browse.item.id} item={browse.item} projectId={projectId}
         jump={jump} matches={directHits} childrenHits={lowerHits} {...actions}
         failed={Boolean(failed)} complete={complete} onClose={() => setBrowse(null)} /> : actions.drawer}
       <header className="chain-atlas-header">
@@ -432,10 +434,11 @@ export default function ChainAtlasWorkspace({ project, ...actions }: Actions & {
 type Selection = { hit: AtlasTarget; document?: EvidenceDocument };
 
 function AtlasReferences(props: Actions & {
+  track: ChainTrack;
   item: ChainNode; projectId?: string; matches: AtlasTarget[]; childrenHits: AtlasTarget[];
   jump: (loc: AtlasLocation) => void; failed: boolean; complete: boolean; onClose: () => void;
 }) {
-  const { item, projectId, matches, childrenHits } = props;
+  const { item, projectId, matches, childrenHits,track } = props;
   const { t } = useI18n();
   const dialog = useRef<HTMLDialogElement>(null);
   const [child, setChild] = useState<Selection>();
@@ -493,6 +496,7 @@ function AtlasReferences(props: Actions & {
       <div className="flex items-center justify-between gap-3">
         {child && <button type="button" className="shrink-0 text-xs text-primary" onClick={back}>{t("‹ 返回列表", "‹ Back to list")}</button>}
         <h2 className="min-w-0 flex-1 truncate text-base font-semibold" id="atlas-reference-title" title={title}>{title}</h2>
+        <Entry term={title}/><Entry chain nodeKey={(track==='source'?'s':'a')+item.id} term={item.chemical?.name||item.label} projectId={projectId}/>
         <button type="button" aria-label={t("关闭", "Close")} onClick={close}><X size={18} /></button>
       </div>
       {child?.document && <small className="truncate text-muted-foreground">{child.document.title}</small>}

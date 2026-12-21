@@ -1,3 +1,4 @@
+import {Entry} from "./Library";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ChevronLeft, ChevronRight, FileSearch, Search, X } from "lucide-react";
 import { useI18n } from "../i18n";
@@ -41,13 +42,13 @@ export function PageNumber({ page, last, turn }: { page: number; last: number; t
   </label>;
 }
 
-export function TextResults({ term, projectId, documentId, onOpen, includeEntities, directory, textFirst, delay = 0 }: {
+export function TextResults({ term, projectId, documentId, onOpen, includeEntities, directory, textFirst, initialKind, delay = 0 }: {
   term: string; projectId?: string; documentId?: string; onOpen: Open;
-  textFirst?: boolean; includeEntities?: boolean; directory?: { count: number; content: ReactNode }; delay?: number;
+  initialKind?: Kind; textFirst?: boolean; includeEntities?: boolean; directory?: { count: number; content: ReactNode }; delay?: number;
 }) {
   const { t, language } = useI18n();
   const [showDirectory, setShowDirectory] = useState(Boolean(directory?.count && !textFirst));
-  const [active, setActive] = useState<Kind>("event");
+  const [active, setActive] = useState<Kind>(initialKind||"event");
   const [pages, setPages] = useState<Partial<Record<Kind, Page>>>({});
   const [request, setRequest] = useState<{ kind?: Kind; page: number } | null>({ page: 1 });
   const [failed, setFailed] = useState(false);
@@ -77,7 +78,7 @@ export function TextResults({ term, projectId, documentId, onOpen, includeEntiti
         if (saved.size > 8) saved.delete(saved.keys().next().value!);
       }
       setPages(previous => ({ ...previous, ...updates }));
-      if (!kind && !updates.event?.total) {
+      if (!kind && !initialKind && !updates.event?.total) {
         if (updates.chunk?.total) setActive("chunk");
         else if (updates.entity?.total) setActive("entity");
       }
@@ -100,6 +101,7 @@ export function TextResults({ term, projectId, documentId, onOpen, includeEntiti
 
   return <>
     <div className="mention-tabs">
+      <Entry term={term}/>
       {directory && <button type="button" aria-pressed={showDirectory} onClick={() => setShowDirectory(true)}>
         {t("目录节点", "Directory")}<span>{directory.count}</span>
       </button>}
@@ -205,6 +207,7 @@ export function TextLookup({ scope, onOpen }: { scope: MentionScope; onOpen: Ope
         <button type="submit" disabled={!input.trim() || input.trim().length > 120}>
           <Search size={14}/>{t("查原文", "Search")}
         </button>
+        <Entry term={input}/>
       </form>
       <p className="text-xs leading-5 text-muted-foreground">{t(
         "按文字包含关系查找，英文不区分大小写。命中可能出现在其他化合物名称中，请核对上下文。",

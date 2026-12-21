@@ -22,6 +22,7 @@ type PreparedEvent = Omit<ManualKnowledgeEvent, "entities"> & {
 };
 
 type PreparedChunk = {
+  epub?:unknown;
   id: string;
   section_id: string;
   key: string;
@@ -139,7 +140,7 @@ export class ManualIngestionService {
           const chunk = {
             id: randomUUID(),
             section_id: randomUUID(),
-            key: entry.key,
+            key: entry.key, epub: entry.epub,
             rank: offsets.chunkRank + offset + index,
             order_index: offsets.sectionOrder + (offset + index) * 1000,
             heading: entry.heading,
@@ -206,6 +207,13 @@ export class ManualIngestionService {
         `, [documentId]);
       }
 
+      if (process.env.SAG_DESKTOP_MCP_PROFILE) {
+        try {
+          const {serial}=await import("../library/books.js");
+          const {remap}=await import("../library/anchors.js");
+          await serial(()=>remap(undefined,documentId));
+        } catch (error) { logger.warn({error}, "Original book indexing deferred"); }
+      }
       report({
         stage: "COMPLETED",
         message: `导入完成：${insertedChunks} 个切片，${insertedEvents} 条事件`,
@@ -243,8 +251,8 @@ async function writeManualBatch(
       insert into source_chunks (id, source_id, document_id, source_type, external_source_id,
         heading, content, raw_content, rank, "references", metadata)
       select id, $1, $2, 'ARTICLE', $2::uuid::text, heading, content, content, rank, array[section_id],
-        jsonb_build_object('importedVia', 'manual-structured', 'embeddingMode', 'disabled', 'manualChunkKey', key)
-      from jsonb_to_recordset($3::jsonb) as item(id uuid, section_id uuid, key text, rank int, heading text, content text)
+        jsonb_build_object('importedVia', 'manual-structured', 'embeddingMode', 'disabled', 'manualChunkKey', key) || case when jsonb_typeof(epub)='object' then jsonb_build_object('epub',epub) else '{}'::jsonb end
+      from jsonb_to_recordset($3::jsonb) as item(id uuid, section_id uuid, key text, rank int, heading text, content text,epub jsonb)
     `, [sourceId, documentId, rows]);
   }
 
