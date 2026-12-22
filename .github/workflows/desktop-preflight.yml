@@ -82,6 +82,8 @@ jobs:
           cd ../pgvector-source
           make PG_CONFIG="$prefix/bin/pg_config" OPTFLAGS="-O2"
           make PG_CONFIG="$prefix/bin/pg_config" install
+          cd "$GITHUB_WORKSPACE"
+          node desktop/scripts/relocate-macos.mjs "$prefix"
       - name: Compile native database (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -154,6 +156,9 @@ jobs:
           product=$(node -p 'require("./desktop/package.json").productName')
           app="$install_dir/$product.app"
           ditto "$mount_dir/$product.app" "$app"
+          # A successful launch must not depend on a library at the build prefix.
+          mv postgres-runtime postgres-runtime-offline
+          node desktop/scripts/relocate-macos.mjs "$app/Contents/Resources/postgres" --check
           codesign --verify --deep --strict --verbose=2 "$app"
           file "$app/Contents/MacOS/$product" | grep -F arm64
           file "$app/Contents/Resources/postgres/bin/postgres" | grep -F arm64
