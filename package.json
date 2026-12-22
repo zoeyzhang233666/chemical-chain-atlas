@@ -40,7 +40,7 @@
     "fflate": "0.8.3",
     "gpt-tokenizer": "^3.4.0",
     "lucide-react": "^1.17.0",
-    "parse5": "7.3.0",
+    "parse5": "8.1.1",
     "pg": "^8.13.1",
     "pino": "^9.6.0",
     "react": "^19.2.7",
@@ -89,6 +89,9 @@
     "browserslist": "4.28.7",
     "baseline-browser-mapping": "2.11.0",
     "postcss-selector-parser": "6.1.5",
-    "cross-spawn": "7.1.2"
+    "cross-spawn": "7.1.2",
+    "hast-util-raw": "9.2.2",
+    "semver@7": "7.8.6",
+    "minimatch@11": "11.0.21"
   }
 }
