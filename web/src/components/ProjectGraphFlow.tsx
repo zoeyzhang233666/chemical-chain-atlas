@@ -45,9 +45,10 @@ import "./universe/universe.css";
 type Graph3DRenderer = typeof import("./ProjectGraph3D")["default"];
 let loadedGraph3D: Graph3DRenderer | null = null;
 
-export function loadProjectGraph3D() {
+export function loadProjectGraph3D(warm = false) {
   return import("./ProjectGraph3D").then((module) => {
     loadedGraph3D = module.default;
+    if (warm) module.warmRenderer();
     return module.default;
   });
 }
@@ -68,7 +69,12 @@ function ProjectGraph3D({ loadingLabel, ...props }: ComponentProps<Graph3DRender
     return () => { active = false; };
   }, [Renderer]);
 
-  return Renderer ? <Renderer {...props} /> : (
+  const [ready, setReady] = useState(false);
+  useEffect(() => {
+    let id = requestAnimationFrame(() => { id = requestAnimationFrame(() => setReady(true)); });
+    return () => cancelAnimationFrame(id);
+  }, []);
+  return Renderer && ready ? <Renderer {...props} /> : (
     <div role="status" className="grid h-full place-items-center text-sm text-muted-foreground">
       {loadingLabel}
     </div>

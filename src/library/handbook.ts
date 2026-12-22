@@ -82,7 +82,7 @@ export function selectedPaths(d:Sheet,term:string,mode:string,side:'both'|'up'|'
   const group=buckets[which].get(k)||[];group.push(path);buckets[which].set(k,group)
  }
  for(const [which,paths] of [d.up,d.down].entries())for(const row of paths){
-  const a=which===0?[...row,d.topic]:[d.topic,...row];
+  const a=which===0?[...row,d.study?.focus||d.topic]:[d.study?.focus||d.topic,...row];
   if(mode==='branch'){
    const i=a.findIndex(v=>labelMatches(v,term));if(i<0)continue;
    put(0,a.slice(0,i+1));put(1,a.slice(i))

@@ -92,7 +92,8 @@ export default function ChainAtlasWorkspace({ project, ...actions }: Actions & {
   const atlas = chainAtlas[track];
   const selection = selections[track];
   const root = atlas.roots.find(item => item.id === selection.rootId);
-  const branches = useMemo(() => atlas.entries.filter(node => node.children.length), [atlas]);
+  const branches = useMemo(() => atlas.entries.filter(node => node.children.length &&
+    (!root || (node.parents[0] ?? node).id === root.id) && node !== root), [atlas, root]);
 
   const results = useMemo(() => {
     if (!searchTerm) return [];
@@ -196,8 +197,8 @@ export default function ChainAtlasWorkspace({ project, ...actions }: Actions & {
 
   function setAllExpanded(open: boolean) {
     updateSelection(() => open
-      ? { expanded: new Set(branches.map(item => item.id)) }
-      : collapsedSelection());
+      ? { rootId: root?.id, expanded: new Set([...(root ? [root.id] : []), ...branches.map(item => item.id)]) }
+      : collapsedSelection(root?.id));
     content.current?.scrollTo(0, 0);
   }
 
@@ -292,10 +293,6 @@ export default function ChainAtlasWorkspace({ project, ...actions }: Actions & {
 
   const directory = (
           <div className="chain-atlas-scroll" ref={content}>
-            <div className="pn-landing"><b>产业链图与 Wiki</b>
-              {["丙烯","甲醇","纯碱","有机硅","锂离子电池","金属切削液"].map(name=><Entry key={name} chain term={name} projectId={projectId}>{name}</Entry>)}
-              <Entry chain term={searchTerm||"丙烯"} projectId={projectId}>{searchTerm?"查看或生成专题":"浏览全部"}</Entry>
-            </div>
             <div className="chain-atlas-section-heading">
               <div>
                 {root && !searchTerm ? <code>{root.code}</code> : null}
@@ -318,11 +315,11 @@ export default function ChainAtlasWorkspace({ project, ...actions }: Actions & {
                 {!searchTerm ? (
                   <>
                     <button type="button" onClick={() => setAllExpanded(true)}
-                      disabled={!root && selection.expanded.size === branches.length}>
+                      disabled={branches.every(item => selection.expanded.has(item.id))}>
                       {t("全部展开", "Expand all")}
                     </button>
                     <button type="button" onClick={() => setAllExpanded(false)}
-                      disabled={!root && selection.expanded.size === 0}>
+                      disabled={!branches.some(item => selection.expanded.has(item.id))}>
                       {t("全部收起", "Collapse all")}
                     </button>
                   </>

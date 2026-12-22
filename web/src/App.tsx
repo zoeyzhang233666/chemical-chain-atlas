@@ -424,7 +424,7 @@ function AppShell() {
   useEffect(() => {
     if (!selectedProjectId || localStorage.getItem("sag:hypergraph:mode") === "2d") return;
     const loadRenderer = () => {
-      void loadProjectGraph3D().catch(() => { /* The graph shows a 2D fallback if the module fails. */ });
+      void loadProjectGraph3D(workspaceView === "atlas").catch(() => { /* The graph shows a 2D fallback if the module fails. */ });
     };
     if (workspaceView === "graph") {
       loadRenderer();
@@ -2141,8 +2141,8 @@ function ProjectDocumentsWorkspace(props: {
 }) {
   const { language, t } = useI18n();
   const [resultTitleQuery, setResultTitleQuery] = useState("");
-  const [textScope, setTextScope] = useState<KnowledgeAssetEntityScope>("project");
-  useEffect(() => setTextScope("project"), [props.project?.id]);
+  const [textScope, setTextScope] = useState<KnowledgeAssetEntityScope>("document");
+  useEffect(() => setTextScope("document"), [props.project?.id, props.resultView]);
   const [resultPage, setResultPage] = useState(1);
   const [renameTarget, setRenameTarget] = useState<DocumentRecord | null>(null);
   const [manualImportOpen, setManualImportOpen] = useState(false);
@@ -4706,6 +4706,7 @@ function KnowledgeAssetScopeSelector(props: {
           <button
             key={scope}
             type="button"
+            aria-pressed={props.scope === scope}
             className={cn(
               "rounded-md border border-border bg-background px-2.5 py-1 text-xs text-muted-foreground hover:bg-accent hover:text-foreground",
               props.scope === scope &&
@@ -5720,21 +5721,31 @@ function ProjectMcpWorkspace({ settings }: { settings: PublicMcpSettings | null 
   return (
     <section className="min-h-0 flex-1 overflow-y-auto px-4 py-4 md:px-6">
       <div className="mx-auto grid max-w-4xl gap-4">
-        <div>
-          <h2 className="text-lg font-semibold">{t("MCP 接入", "MCP connection")}</h2>
-          <p className="mt-1 text-sm text-muted-foreground">
-            {t("复制配置，添加到 ChemClaw 或其他 MCP 客户端。", "Copy the config into ChemClaw or another MCP client.")}
-          </p>
+        <header className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-xl font-semibold">{t("MCP 接入", "MCP connection")}</h2>
+            <p className="mt-1 text-sm text-muted-foreground">{t("在 ChemClaw 或其他 MCP 客户端中添加本机配置。", "Add the local configuration to ChemClaw or your MCP client.")}</p>
+          </div>
+          <span className="rounded-full bg-muted px-3 py-1 text-xs text-muted-foreground">{t("本机服务", "Local server")} · {tools.length} {t("项工具", "tools")}</span>
+        </header>
+        <div className="rounded-2xl border border-border bg-background p-5 shadow-sm">
+          {clientConfig ? (
+            <CopyableCodeBlock label={t("本机配置", "Local config")} value={JSON.stringify(clientConfig.config, null, 2)} />
+          ) : (
+            <p className="text-sm text-muted-foreground">{settings ? t("请在本机桌面应用中复制接入配置。", "Open the installed desktop app to copy its connection config.") : t("正在加载 MCP 配置…", "Loading the MCP configuration…")}</p>
+          )}
         </div>
-        <Card>
-          <CardContent className="pt-4">
-            {clientConfig ? (
-              <CopyableCodeBlock label={t("本机配置", "Local config")} value={JSON.stringify(clientConfig.config, null, 2)} />
-            ) : (
-              <p className="text-sm text-muted-foreground">{settings ? t("请在本机桌面应用中复制接入配置。", "Open the installed desktop app to copy its connection config.") : t("正在加载 MCP 配置…", "Loading the MCP configuration…")}</p>
-            )}
-          </CardContent>
-        </Card>
+        <div className="flex flex-wrap items-center gap-3 rounded-2xl border border-border bg-muted/30 px-5 py-4">
+          {([
+            [Plug, t("客户端", "Client"), "ChemClaw"],
+            [Network, t("本机连接", "Local connection"), "MCP"],
+            [Database, t("可查询的知识", "Available knowledge"), t("产业链 · Wiki · 事件 · 原书", "Chains · Wiki · Events · Books")],
+          ] as const).map(([Icon, label, name], i) => <div key={i} className="flex flex-auto items-center gap-3">
+            {i > 0 && <ChevronRight className="size-4 text-muted-foreground" />}
+            <span className="grid size-10 place-items-center rounded-xl border border-border bg-background text-primary"><Icon className="size-5" /></span>
+            <div><div className="mb-1 text-xs text-muted-foreground">{label}</div><strong className="text-sm font-semibold">{name}</strong></div>
+          </div>)}
+        </div>
         {tools.length > 0 && (
           <details className="rounded-md border border-border">
             <summary className="cursor-pointer rounded-md px-3 py-2 text-sm font-medium hover:bg-accent">
@@ -5850,9 +5861,10 @@ function CopyableCodeBlock({ label, value }: { label: string; value: string }) {
 
   return (
     <div className="min-w-0">
-      <div className="mb-1 flex items-center justify-between gap-2">
-        <div className="text-xs font-medium text-muted-foreground">{label}</div>
-        <Button type="button" variant="outline" size="sm" onClick={() => void copy()}>
+      <div className="mb-4 flex items-center justify-between gap-2">
+        <div className="text-base font-semibold">{label} <span className="ml-1 text-xs text-muted-foreground">JSON</span></div>
+        <Button type="button" className="gap-2 px-6 shadow-sm" onClick={() => void copy()}>
+          {status === "copied" ? <Check className="size-4" /> : <Copy className="size-4" />}
           {status === "copied" ? t("已复制", "Copied") : t("复制配置", "Copy config")}
         </Button>
       </div>
@@ -5861,7 +5873,7 @@ function CopyableCodeBlock({ label, value }: { label: string; value: string }) {
           : status === "failed" ? t("自动复制失败。配置已选中，可直接使用系统复制快捷键。", "Could not copy automatically. Use your system copy shortcut to copy the selected config.")
           : ""}
       </div>
-      <pre ref={codeRef} className="max-h-80 overflow-auto whitespace-pre-wrap break-words rounded-md bg-muted p-3 text-xs leading-5">
+      <pre ref={codeRef} className="max-h-80 overflow-auto whitespace-pre-wrap break-words rounded-xl bg-slate-900 p-4 font-mono text-[13px] leading-6 text-slate-100">
         {value}
       </pre>
     </div>

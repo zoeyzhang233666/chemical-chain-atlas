@@ -1,0 +1,16 @@
+{
+ "煤油馏分":["Kerosene","煤油"], "航空煤油":["Jet fuel","航空煤油"], "航煤":["Jet fuel","航空煤油"], "煤油":["Kerosene"],
+ "常压渣油":["Atmospheric residue","常压渣油","atmospheric residuum","atmospheric residual oil"],
+ "减压渣油":["Vacuum residue","减压渣油","vacuum residuum"], "渣油":["Residual oil"], "减压蜡油":["Vacuum gas oil"],
+ "石脑油":["Naphtha"],"柴油":["Diesel fuel"],"直馏汽油":["Straight-run gasoline"],"汽油":["Gasoline"],"汽油系列":["Gasoline","汽油"],
+ "燃料油":["Fuel oil"],"炼厂气":["Refinery gas","炼厂气","refinery fuel gas"],"原油":["Crude oil","原油","petroleum"],
+ "裂解汽油":["Pyrolysis gasoline"],"重整油":["Reformate","重整油","catalytic reformate"],
+ "裂解C9":["C9 fraction","裂解碳九","C9 petroleum resin","C9 pyrolysis","C9 aromatic"],
+ "裂解碳九":["C9 fraction","裂解C9","C9 petroleum resin","C9 pyrolysis","C9 aromatic"],
+ "裂解C5":["C5 fraction","裂解碳五","C5 petroleum resin"],"三甘醇":["Triethylene glycol","三甘醇","triethylene glycol"],
+ "微量元素肥料":["Micronutrient fertilizer","微量元素肥料","micronutrient fertiliser"],"加氢精制":["Hydrotreating"],"加氢裂化":["Hydrocracking"],
+ "常压蒸馏":["Atmospheric distillation"],"电脱盐脱水":["Crude oil desalting"],"催化重整":["Catalytic reforming"],"催化裂化":["Fluid catalytic cracking"],
+ "二氧化钛":["Titanium dioxide"],"钛白粉":["Titanium dioxide","二氧化钛"],"碳酸钠":["Sodium carbonate"],"纯碱":["Sodium carbonate","碳酸钠"],
+ "烧碱":["Sodium hydroxide","氢氧化钠"],"纯苯":["Benzene","苯"],"胶黏剂":["Adhesive","黏合剂"],"锂离子电池":["Lithium-ion battery"],
+ "有机硅":["Organosilicon"],"表面活性剂":["Surfactant"],"金属切削液":["Cutting fluid","切削液"]
+}

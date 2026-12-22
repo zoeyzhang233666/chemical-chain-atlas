@@ -11,10 +11,13 @@ const clean=(n:number,min=1)=>z.string().trim().min(min).max(n).refine(s=>!/[<>\
 const title=clean(48).refine(s=>!/[~]/.test(s));
 const label=clean(35).refine(s=>/^.{1,20}(~[^~]{1,14})?$/.test(s)&&!/[→⇒]|^待核|^未知$|^其他$/.test(s)&&s.split('~').length<3);
 const route=z.array(label).min(1).max(8);
+const study=z.object({owner:clean(120),path:z.array(title).min(1).max(17),focus:title}).optional();
+const explanation=z.object({from:title,to:title,description:clean(160,4)});
 const sheet=z.object({
  subtitle:clean(60),summary:clean(450,32),
  up:z.array(route).min(1).max(18),down:z.array(route).min(4).max(48),
- sections:z.array(z.object({title:clean(50),body:clean(780,40)})).min(3).max(7)
+ sections:z.array(z.object({title:clean(50),body:clean(780,40)})).min(3).max(7),
+ relations:z.array(explanation).max(64).optional()
 });
 const professional=new Set(builtins.flatMap(m=>m.references?.map(c=>c.url).filter(Boolean)||[]));
 for(const [,url] of Object.values(titles))professional.add(url);
@@ -40,14 +43,14 @@ const citation=z.object({
  url:z.string().url().max(900).refine(trustedCitation).optional(),
  at:z.object({book:z.string().regex(/^[a-f0-9]{64}$/),seq:z.number().int().nonnegative(),lo:z.number().int().nonnegative(),hi:z.number().int().positive()}).optional()
 });
-const input=z.object({references:z.array(citation).max(25).default([]),topic:title,data:sheet,model:z.string().regex(/^[A-Za-z0-9_:+/.-]{1,96}$/),sources:z.array(clean(220)).max(12).default([])});
+const input=z.object({study,references:z.array(citation).max(25).default([]),topic:title,data:sheet,model:z.string().regex(/^[A-Za-z0-9_:+/.-]{1,96}$/),sources:z.array(clean(220)).max(12).default([])});
 export function validateMap(value:unknown){
- const {topic,model,data,sources,references}=input.parse(value);
+ const {topic,model,data,sources,references,study:segment}=input.parse(value);
  const original=findMap(topic);
  const main=original?.topic||identity(topic);
  // A grade (重质纯碱) may resolve to a family for lookup but remains a valid branch.
  const lookupOnly=new Set(['糊树脂','重质纯碱','轻质纯碱','重碱','轻碱','液碱','片碱','海水','盐湖','卤水','醚后碳四','醚后C4','电镍','石油苯','加氢苯','涤纶','PP粉','PVC糊','PVC粉','聚氯乙烯糊树脂','聚酯切片','异构级二甲苯','溶剂二甲苯']);
- const aliases=[main,...(original?.aliases||[]).filter(x=>!lookupOnly.has(x))].map(norm);
+ const aliases=[segment?.focus||main,...(original?.aliases||[]).filter(x=>!lookupOnly.has(x))].map(norm);
  for(const rows of [data.up,data.down]){
   const seen=new Set<string>();
   for(const row of rows){
@@ -57,7 +60,29 @@ export function validateMap(value:unknown){
   }
  }
  if(data.down.filter(r=>r.length>1).length<3||new Set(data.down.map(r=>head(r[0]))).size<2)throw Error('衍生品或终端路径不足，请补充产品类别后重试');
- const d:Sheet={topic:main,model,references,aliases:original?.aliases||[topic].filter(n=>n!==main),family:original?.family||'自建专题',...data,sources:['根据模型知识和本次提供的参考资料编写，未逐条验证。',...sources]};
+ const focus=segment?.focus||main;
+ const rows=[...data.up.map(path=>[...path,focus]),...data.down.map(path=>[focus,...path])];
+ if(segment){
+  const at=segment.path.indexOf(focus);
+  const ordered=(path:string[],part:string[])=>{
+   let i=0;for(const v of path)if(i<part.length&&norm(head(v))===norm(part[i]))i++;
+   return i===part.length
+  };
+  if(at<0||!rows.some(r=>ordered(r,segment.path.slice(0,at+1)))||!rows.some(r=>ordered(r,segment.path.slice(at))))
+   throw Error('深研图未覆盖选中链段，请保留所选节点的名称与先后顺序')
+ }
+ if(data.relations){
+  const key=(a:string,b:string)=>JSON.stringify([norm(head(a)),norm(head(b))]);
+  const adjacent=new Map<string,string[]>();
+  for(const row of rows)for(let i=1;i<row.length;i++)adjacent.set(key(row[i-1],row[i]),[head(row[i-1]),head(row[i])]);
+  data.relations=data.relations.flatMap(r=>{
+   const id=key(r.from,r.to),pair=adjacent.get(id);
+   if(!pair)return [];
+   adjacent.delete(id);
+   return [{from:pair[0],to:pair[1],description:r.description}]
+  })
+ }
+ const d:Sheet={topic:main,model,references,aliases:original?.aliases||[topic].filter(n=>n!==main),family:segment?'链段深研':original?.family||'自建专题',...(segment?{study:segment}:{}),...data,sources:['根据模型知识和本次提供的参考资料编写，未逐条验证。',...sources]};
  return d
 }
 const stateKey=(topic:string)=>'map28:'+sha(norm(topic));
@@ -98,7 +123,7 @@ const archive=z.object({
  format:z.literal(format),version:z.literal(1),
  topics:z.array(z.object({
   active:z.string().regex(/^(0|[1-9][0-9]*)$/).nullable(),
-  revisions:z.array(z.object({topic:title,model:input.shape.model,created:z.iso.datetime(),
+  revisions:z.array(z.object({study,topic:title,model:input.shape.model,created:z.iso.datetime(),
    family:z.string().max(80).optional(),aliases:z.array(z.string().max(120)).max(64).optional(),
    references:input.shape.references,sources:z.array(clean(220)).min(1).max(13)}).extend(sheet.shape)).min(1)
  }))
@@ -110,7 +135,7 @@ export function decodeArchive(value:unknown){
  const keys=new Set<string>();
  return data.topics.map(({active,revisions})=>{
   const items=revisions.map(r=>{
-   const d=validateMap({topic:r.topic,model:r.model,references:r.references,sources:r.sources.slice(1),data:r});
+   const d=validateMap({study:r.study,topic:r.topic,model:r.model,references:r.references,sources:r.sources.slice(1),data:r});
    // Preserve the digest of a personal edition when the app has since added a standard one.
    if(r.family==='自建专题'&&!r.aliases?.length){d.family='自建专题';d.aliases=[]}
    d.revision=sha(JSON.stringify(d)).slice(0,16);d.created=r.created;

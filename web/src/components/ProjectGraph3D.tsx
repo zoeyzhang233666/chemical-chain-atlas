@@ -551,6 +551,44 @@ function disposeScene(scene: THREE.Scene, textures: Iterable<THREE.Texture>) {
   for (const texture of textures) texture.dispose();
 }
 
+// A tab switch disposes the scene, its data and event handlers. Reuse only
+// the empty WebGL context briefly to avoid synchronously restarting the GPU.
+let spare: THREE.WebGLRenderer | undefined;
+let releaseTimer: number | undefined;
+function createRenderer() {
+  return new THREE.WebGLRenderer({ antialias: true, alpha: false, powerPreference: "high-performance" });
+}
+function park(renderer: THREE.WebGLRenderer) {
+  if (spare || renderer.getContext().isContextLost()) {
+    renderer.dispose();
+    return;
+  }
+  renderer.renderLists.dispose();
+  renderer.resetState();
+  renderer.clear();
+  spare = renderer;
+  releaseTimer = window.setTimeout(() => {
+    if (spare !== renderer) return;
+    spare = undefined;
+    renderer.dispose();
+    renderer.forceContextLoss();
+  }, 45000);
+}
+function acquireRenderer() {
+  if (!spare) return createRenderer();
+  window.clearTimeout(releaseTimer);
+  const renderer = spare;
+  spare = undefined;
+  if (!renderer.getContext().isContextLost()) return renderer;
+  renderer.dispose();
+  return createRenderer();
+}
+export function warmRenderer() {
+  if (!spare && typeof window.WebGL2RenderingContext === "function" && !document.querySelector('[data-graph-canvas]')) {
+    try { park(createRenderer()); } catch { /* Normal mount handles the 2D fallback. */ }
+  }
+}
+
 export default function ProjectGraph3D(props: Props) {
   const { t } = useI18n();
   const mountRef = React.useRef<HTMLDivElement>(null);
@@ -584,11 +622,7 @@ export default function ProjectGraph3D(props: Props) {
 
     let renderer: THREE.WebGLRenderer;
     try {
-      renderer = new THREE.WebGLRenderer({
-        antialias: true,
-        alpha: false,
-        powerPreference: "high-performance",
-      });
+      renderer = acquireRenderer();
     } catch {
       callbacks.current.onUnavailable();
       return;
@@ -641,8 +675,7 @@ export default function ProjectGraph3D(props: Props) {
       renderer.domElement.removeEventListener("webglcontextlost", onContextLost);
       controls.dispose();
       mount.replaceChildren();
-      renderer.dispose();
-      renderer.forceContextLoss();
+      park(renderer);
     };
   }, []);
 

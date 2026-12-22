@@ -53,7 +53,7 @@ ipcMain.handle('atlas:model',async(event,cmd,data)=>{
  },async(result,model,signal)=>{
   const r=await fetch(runtime.origin+'/api/library/maps/preview',{method:'POST',redirect:'error',signal,
    headers:{'Content-Type':'application/json','X-SAG-Desktop-Token':runtime.token},
-   body:JSON.stringify({topic:data.topic,data:result,model})});
+   body:JSON.stringify({topic:data.study?data.title:data.topic,study:data.study,data:result,model})});
   if(r.status===422)return (await r.json()).message;
   if(!r.ok)throw Error('本地图文校验服务暂时不可用');
   await r.body?.cancel();return ''

@@ -64,8 +64,9 @@ it('searches without a key, permits domestic-only results and never fabricates m
  vi.stubGlobal('fetch',send);
  const r=await online({term:'纯碱'},read);
  expect(r.items).toHaveLength(3);
- expect(r.items[0].url).toContain('1234.PDF#page=3');
- expect(r.items[1].linkOnly).toBe(true);
+ expect(r.items[0].title).toContain('PubChem');
+ expect(r.items[1].url).toContain('1234.PDF#page=3');
+ expect(r.items[2].linkOnly).toBe(true);
  expect(r.errors).toEqual(expect.arrayContaining(['Crossref','OpenAlex','OpenAIRE','DataCite','OSTI','Europe PMC','中文维基百科']));
  expect(r.items.every((d:{url:string})=>trustedCitation(d.url))).toBe(true);
  expect(send.mock.calls.every(([,opts])=>!opts.headers?.Authorization)).toBe(true);

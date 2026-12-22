@@ -19,6 +19,12 @@ function tidy(data,topic){
  const text=s=>typeof s==='string'?s.replace(/\s+/g,' ').trim():s;
  if(data.summary)data.summary=text(data.summary);
  if(data.subtitle)data.subtitle=text(data.subtitle);
+ // A description is optional. Discard malformed annotations without losing
+ // a sound graph or paying for a full rewrite to fix an ancillary field.
+ if(Array.isArray(data.relations)){
+  const safe=(s,n)=>typeof s==='string'&&s.trim().length>0&&s.length<=n&&!/[<>\x00-\x1f~`]|!\[|\]\(|\[\[/.test(s);
+  data.relations=data.relations.filter(r=>safe(r?.from,48)&&safe(r?.to,48)&&safe(r?.description,160)&&r.description.trim().length>=4).slice(0,64)
+ }else delete data.relations;
  if(Array.isArray(data.sections))for(const row of data.sections){
   if(!row||typeof row!=='object')continue;
   row.title=text(row.title);row.body=text(row.body)

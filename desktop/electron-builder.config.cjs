@@ -34,7 +34,7 @@ module.exports = {
   npmRebuild: false,
   afterPack,
   directories: { output: 'release' },
-  files: ['main.cjs', 'library-export.cjs', 'atlas-model.cjs', 'atlas-stream.cjs', 'preload.cjs', 'runtime.cjs', 'smoke.cjs', 'package.json'],
+  files: ['main.cjs', 'library-export.cjs', 'atlas-model.cjs', 'atlas-terms.json', 'atlas-stream.cjs', 'preload.cjs', 'runtime.cjs', 'smoke.cjs', 'package.json'],
   extraResources: [
     { from: 'build/resources/SAG-Wiki-LICENSE.txt', to: 'SAG-Wiki-LICENSE.txt' },
     { from: 'build/resources/backend', to: 'backend', filter: ['**/*', '!node_modules/**'] },

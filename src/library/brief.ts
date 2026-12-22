@@ -114,6 +114,10 @@ export async function chainBrief(maps:Sheet[],t:T,facts:Fact[],events:Event[],hi
   note:scope+(source==='ai'?'AI 图需复核。':'')+(sheet.catalog?'':'~ 后为补充条件。按流向阅读。'),paths:paths.slice(t.offset,t.offset+t.limit),next:next(paths.length),
   routes:brief?rows.slice(0,3).map(x=>[x.id,['上游','下游','其他角色'][x.side],shorten(x.line,68),x.sources.length,x.web?.length||0]):undefined,
   see:brief?'offset 续页，view=evidence 看证据，view=wiki 看解读。':undefined};
+ if(sheet.relations?.length&&t.view==='paths'){
+  const page=out.paths as string[][];
+  out.relations=sheet.relations.filter(r=>page.some(row=>row.some((n,i)=>i>0&&head(row[i-1])===r.from&&head(n)===r.to))).slice(0,6)
+ }
  if(cross)out.via=selectedRows.slice(t.offset,t.offset+t.limit).map(x=>x.via.slice(0,2).join('、'));
  if(node)out.location=contextOf(node).names.join(' / ');
  if(brief&&(mode==='sector'||focused)){
@@ -125,6 +129,7 @@ export async function chainBrief(maps:Sheet[],t:T,facts:Fact[],events:Event[],hi
  if(brief&&match.hits.length>1)out.contexts=match.hits.slice(0,3).map(p=>[p.key,p.family]);
  // Hard cap by serialized Unicode length. Advance only past rows actually delivered.
  const cap=brief?1350:3200;
+ while(out.relations?.length&&JSON.stringify(out).length>cap)out.relations.pop();
  while(out.paths.length>1&&JSON.stringify(out).length>cap){
   out.paths.pop();out.via?.pop();out.next=t.offset+out.paths.length
  }

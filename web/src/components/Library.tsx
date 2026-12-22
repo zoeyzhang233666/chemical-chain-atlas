@@ -142,8 +142,37 @@ function Bindings({books}:{books:Book[]}){
   {d.book&&<button className="lib-btn" onClick={()=>confirm('解除此文档的所有原书位置并暂停自动匹配？')&&execute('/detach',{doc:d.id})}>解除</button>}</div>
  })}</div></>
 }
+type Listing={books:Book[]};
+let recent:{list:Listing;time:number}|undefined;
+let inFlight:Promise<Listing>|undefined;
+window.addEventListener('atlas-books-changed',()=>{recent=undefined;inFlight=undefined});
+function useShelf(){
+ const rev=revision();
+ const [data,show]=useState<Listing|undefined>(()=>recent?.list);
+ const [error,say]=useState('');
+ useEffect(()=>{
+  let live=true;
+  say('');
+  // Revalidate the cheap list on entry, including changes made from another window.
+  void request<Listing>('/shelf').then(list=>{
+   if(!live)return;
+   const previous=recent?.list.books||[];
+   const same=previous.length===list.books.length&&list.books.every((b,i)=>b.id===previous[i]?.id);
+   if(same&&recent&&Date.now()-recent.time<30000){show(recent.list);return}
+   show(list);
+   if(!list.books.length)return;
+   const check=inFlight??=request<Listing>('?');
+   void check.then(value=>{
+    if(inFlight===check){recent={list:value,time:Date.now()};inFlight=undefined}
+    if(live)show(value)
+   },()=>{if(inFlight===check)inFlight=undefined;if(live)say('关联数暂时无法核对')})
+  }).catch(e=>{if(live){show(undefined);say(errorText(e))}});
+  return()=>{live=false}
+ },[rev]);
+ return {value:data,error}
+}
 export function Shelf({initial='',filter='',fixing,embedded=false}:{initial?:string;filter?:string;fixing?:string;embedded?:boolean}){
- const {value:data,error:err}=useLoad<{books:Book[]}>('?',undefined,revision());
+ const {value:data,error:err}=useShelf();
  const [input,setInput]=useState(initial),[query,submit]=useState(initial),[book,select]=useState(filter),[manage,toggle]=useState(false);
  const [msg,status]=useState(''),[busy,working]=useState(false);
  const pick=useRef<HTMLInputElement>(null);
@@ -189,7 +218,7 @@ export function Shelf({initial='',filter='',fixing,embedded=false}:{initial?:str
   {books.filter(b=>!book||b.id===book).map(b=><div className="lib-book" key={b.id}>
     <button className="lib-booktitle" onClick={()=>open({view:'read',at:{book:b.id,seq:Math.min(b.chapters-1,Number(localStorage.getItem('read:'+b.id))||0),chunk:fixing}})}>
      <span className="lib-icon"><BookOpen size={21}/></span><div><b>{b.title}</b><small>{b.author} · {b.chapters} 节 · {b.images} 幅图 · {(Number(b.bytes)/1048576).toFixed(1)} MB</small><small>{b.original} · {b.id.slice(0,7)}</small></div>
-    </button><small>{b.linked} 处关联</small>
+    </button><small>{b.linked==null?(err||'正在核对关联…'):b.linked+' 处关联'}</small>
     <button className="lib-btn" onClick={()=>{open({view:'read',at:{book:b.id,seq:0,chunk:fixing}})}}>阅读</button>
     {!fixing&&<><button className="lib-btn" onClick={()=>save('book',b.id).catch(fail)}>导出</button><button className="lib-btn" onClick={()=>remove(b).catch(fail)}>移除</button></>}
    </div>)}

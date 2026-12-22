@@ -128,8 +128,16 @@ export function registerBooks(app:FastifyInstance){
    return await serial(()=>ingest(dir,hash.digest('hex'),original,bytes))
   }catch(e){return rep.code(422).send({message:(e as Error).message})}finally{await f.rm(dir,{recursive:true,force:true})}
  });
- app.get(base,async()=>({books:(await pool.query(`select b.id,b.title,b.author,b.original,b.chapters,b.bytes,b.images,b.added,
- (select count(*)::int from atlas_anchors a join source_chunks c on c.id=a.chunk and a.digest=md5(c.content) join documents d on c.document_id=d.id join sources s on d.source_id=s.id where a.book=b.id and d.archived_at is null and s.archived_at is null) linked from atlas_books b order by b.added desc`)).rows}));
+ // Titles are independent of the full-text integrity check. Keep the original API
+ // for backup tools and clients which also need verified link counts.
+ const listing='select id,title,author,original,chapters,bytes,images,added from atlas_books order by added desc,id';
+ app.get(base+'/shelf',async()=>({books:(await pool.query(listing)).rows}));
+ app.get(base,async()=>({books:(await pool.query(`select b.*,coalesce(v.linked,0) as linked from (${listing}) b
+ left join (select a.book,count(*)::int linked from atlas_anchors a
+ join source_chunks c on c.id=a.chunk and a.digest=md5(c.content)
+ join documents d on c.document_id=d.id join sources s on d.source_id=s.id
+ where d.archived_at is null and s.archived_at is null group by a.book) v on v.book=b.id
+ order by b.added desc,b.id`)).rows}));
  app.get(base+'/documents',async()=>({rows:await documents()}));
  app.post(base+'/match',async(req)=>{
   const x=z.object({book:id.optional(),doc:uuid.optional(),force:z.boolean().optional()}).parse(req.body);
