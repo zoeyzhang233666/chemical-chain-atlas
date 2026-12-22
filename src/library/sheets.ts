@@ -28,7 +28,7 @@ export function trustedCitation(v:string){
   return (u.hostname==='europepmc.org'&&/^\/article\/(?:MED\/\d+|PMC\/PMC\d+)$/.test(u.pathname))||
    (u.hostname==='openalex.org'&&/^\/W\d+$/i.test(u.pathname))||
    (u.hostname==='doi.org'&&/^\/10\.\d{4,9}\/[-a-z0-9._;()/:]+$/i.test(u.pathname))||
-   (u.hostname==='zh.wikipedia.org'&&u.pathname.startsWith('/wiki/'))||
+   (['zh.wikipedia.org','en.wikipedia.org'].includes(u.hostname)&&u.pathname.startsWith('/wiki/'))||
    (u.hostname==='pubchem.ncbi.nlm.nih.gov'&&/^\/compound\/\d+$/.test(u.pathname));
  }catch{return false}
 }
@@ -61,14 +61,17 @@ export function validateMap(value:unknown){
  return d
 }
 const stateKey=(topic:string)=>'map28:'+sha(norm(topic));
-type Store={active:string;revisions:Sheet[]};
+type Store={active:string|null;revisions:Sheet[]};
 async function log(name:string):Promise<Store>{
  const row=(await pool.query('select value from atlas_library_state where key=$1',[stateKey(name)])).rows[0];
  return row?JSON.parse(row.value):{active:'',revisions:[]}
 }
 export async function collection(availableOnly=true){
  const rows=(await pool.query("select (value::jsonb)->'revisions'->((value::jsonb)->>'active')::int as current from atlas_library_state where key like 'map28:%' order by key")).rows;
- const maps:Sheet[]=rows.map(r=>r.current).filter(Boolean);
+ const maps:Sheet[]=rows.map(r=>r.current).filter(Boolean).map((m:Sheet)=>{
+  const original=findMap(m.topic);
+  return original?{...m,aliases:[...new Set([...m.aliases,...original.aliases])]}:m
+ });
  const all=maps.length?[...maps,...builtins.filter(b=>!maps.some(m=>norm(m.topic)===norm(b.topic)))]:builtins;
  if(!availableOnly)return all;
  const books=new Set((await pool.query('select id from atlas_books')).rows.map(v=>v.id));
@@ -90,8 +93,74 @@ function renderedPage(maps:Sheet[],query:string,node?:string){
  if(!owner)return;
  return {map:owner,topic:owner.topic,source:owner.model?'ai':'editorial',inside:!direct,version:sha(JSON.stringify(owner)).slice(0,12),wiki:markdown(owner,maps)}
 }
+const format='chemical-chain-atlas/maps';
+const archive=z.object({
+ format:z.literal(format),version:z.literal(1),
+ topics:z.array(z.object({
+  active:z.string().regex(/^(0|[1-9][0-9]*)$/).nullable(),
+  revisions:z.array(z.object({topic:title,model:input.shape.model,created:z.iso.datetime(),
+   family:z.string().max(80).optional(),aliases:z.array(z.string().max(120)).max(64).optional(),
+   references:input.shape.references,sources:z.array(clean(220)).min(1).max(13)}).extend(sheet.shape)).min(1)
+ }))
+});
+// Recreate canonical keys and digests. Imported metadata never selects a database row.
+export function decodeArchive(value:unknown){
+ const legacy=z.object({map:z.object({topic:title}),history:z.object({revisions:z.array(z.unknown()).min(1)}).passthrough()}).safeParse(value);
+ const data=archive.parse(legacy.success?{format,version:1,topics:[legacy.data.history]}:value);
+ const keys=new Set<string>();
+ return data.topics.map(({active,revisions})=>{
+  const items=revisions.map(r=>{
+   const d=validateMap({topic:r.topic,model:r.model,references:r.references,sources:r.sources.slice(1),data:r});
+   // Preserve the digest of a personal edition when the app has since added a standard one.
+   if(r.family==='自建专题'&&!r.aliases?.length){d.family='自建专题';d.aliases=[]}
+   d.revision=sha(JSON.stringify(d)).slice(0,16);d.created=r.created;
+   return d
+  });
+  const name=items[0].topic,key=stateKey(name);
+  if(keys.has(key)||items.some(m=>m.topic!==name)||active!==null&&!items[Number(active)]||
+    active===null&&!(findMap(name)||centered(atlasMatch(name))))throw Error('专题或当前版本无效');
+  keys.add(key);
+  return {key,active,revisions:items}
+ }).sort((a,b)=>a.key.localeCompare(b.key))
+}
+export async function backupMaps(){
+ const {rows}=await pool.query("select value from atlas_library_state where key like 'map28:%' order by key");
+ return {format,version:1,topics:rows.map(row=>JSON.parse(row.value))}
+}
+export async function importMaps(body:unknown){
+ const entries=decodeArchive(body);
+ const client=await pool.connect();
+ let added=0,versions=0,conflicts=0;
+ try{
+  await client.query('begin');
+  for(const {key,active,revisions} of entries){
+   const ins=await client.query('insert into atlas_library_state(key,value) values($1,$2) on conflict(key) do nothing',
+    [key,JSON.stringify({active,revisions})]);
+   if(ins.rowCount){added++;versions+=revisions.length;continue}
+   const result=await client.query('select value from atlas_library_state where key=$1 for update',[key]);
+   const state:Store=JSON.parse(result.rows[0].value);
+   const seen=new Set(state.revisions.map(m=>m.revision));
+   const fresh=revisions.filter(m=>{
+    if(seen.has(m.revision))return false;
+    seen.add(m.revision);return true
+   });
+   if(!fresh.length)continue;
+   versions+=fresh.length;conflicts++;
+   state.revisions.push(...fresh);
+   await client.query('update atlas_library_state set value=$2 where key=$1',[key,JSON.stringify(state)])
+  }
+  await client.query('commit');
+  return {topics:entries.length,added,versions,conflicts}
+ }catch(e){await client.query('rollback');throw e}finally{client.release()}
+}
+
 export function registerMaps(app:FastifyInstance){
  const base='/api/library/maps';
+ app.get(base+'/backup',backupMaps);
+ app.post(base+'/import',{bodyLimit:64*1024*1024},async(req,reply)=>{
+  try{return await importMaps(req.body)}
+  catch{return reply.code(422).send({message:'未导入任何版本。请使用本应用导出的完整图文迁移文件，或含生成历史的单专题 JSON。'})}
+ });
  app.get(base,async()=>{const maps=await collection();return {maps,shelf:shelf(maps)}});
  // Bounded batches keep whole-library export independent of renderer memory.
  const directory=[...entriesByKey.values()];
@@ -116,7 +185,7 @@ export function registerMaps(app:FastifyInstance){
  });
  app.post(base+'/preview',async(req,reply)=>{
   try{return {map:validateMap(req.body)}}
-  catch(e){return reply.code(422).send({message:e instanceof z.ZodError?'生成的图文格式不完整，请重试。':(e as Error).message})}
+  catch(e){return reply.code(422).send({message:e instanceof z.ZodError?'请按要求检查字段格式和长度（'+e.issues.slice(0,4).map(x=>x.path.join('.')+' '+x.code).join('、')+'）':(e as Error).message})}
  });
  app.post(base,async(req,reply)=>{
   let d:Sheet;

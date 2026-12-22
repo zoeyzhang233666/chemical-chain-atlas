@@ -581,6 +581,29 @@ function AppShell() {
     });
   }
 
+  const pendingChartQuery = useRef<string | null>(null);
+  useEffect(() => {
+    function openInGraph(event: Event) {
+      const { term, projectId } = (event as CustomEvent<{term:string;projectId?:string}>).detail;
+      if (!term?.trim()) return;
+      const id = projects.find(p => p.id === projectId)?.id || selectedProjectId || projects[0]?.id;
+      if (!id) { window.alert("请先选择已导入 SAG 数据的项目"); return; }
+      window.dispatchEvent(new Event("atlas-close-library"));
+      dismissTextSearch();
+      if (selectedProjectId !== id) {
+        pendingChartQuery.current = term;
+        setSelectedProjectId(id);
+      } else searchProjectGraph(term);
+      showWorkspaceTab("graph");
+    }
+    window.addEventListener("atlas-open-graph", openInGraph);
+    return () => window.removeEventListener("atlas-open-graph", openInGraph);
+  }, [projects, selectedProjectId]);
+  useEffect(() => {
+    const term = pendingChartQuery.current;
+    if (term) { pendingChartQuery.current = null; searchProjectGraph(term); }
+  }, [selectedProjectId]);
+
   const requestProjectGraphSuggestions = useCallback(
     async (query: string, signal: AbortSignal) => {
       const projectId = selectedProjectId;

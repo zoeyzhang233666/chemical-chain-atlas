@@ -21,12 +21,12 @@ async function json(url,options={},ms=14000,limit=1800000){
  try{return JSON.parse(Buffer.concat(parts).toString())}catch{throw Error('服务未返回有效数据')}
 }
 const clean=v=>String(v||'').replace(/<[^>]*>/g,' ').replace(/\s+/g,' ').trim();
-function extractNotice(bytes,term){
+function extractNotice(bytes,term,focus){
  const {Worker}=require('node:worker_threads');
  const baseDir=process.resourcesPath?path.join(process.resourcesPath,'backend'):path.join(__dirname,'..');
  return new Promise((resolve,reject)=>{
   const worker=new Worker(path.join(baseDir,'dist','src','library','notice-worker.js'),{
-   workerData:{bytes,term},resourceLimits:{maxOldGenerationSizeMb:128},env:{},execArgv:[]
+   workerData:{bytes,term,focus},resourceLimits:{maxOldGenerationSizeMb:128},env:{},execArgv:[]
   });
   const end=()=>{clearTimeout(timer);void worker.terminate()};
   const timer=setTimeout(()=>{end();reject(Error('文件读取超时'))},5200);
@@ -35,7 +35,7 @@ function extractNotice(bytes,term){
   worker.once('exit',()=>{clearTimeout(timer);reject(Error('文件读取中断'))})
  })
 }
-async function announcement(url,term){
+async function announcement(url,term,focus){
  const limit=3500000;
  const r=await fetch(url,{redirect:'error',signal:AbortSignal.timeout(7000)});
  if(!r.ok||Number(r.headers.get('content-length'))>limit){await r.body?.cancel();throw Error()}
@@ -43,7 +43,7 @@ async function announcement(url,term){
  for await(const b of r.body){size+=b.length;if(size>limit)throw Error();parts.push(b)}
  const pdf=Buffer.concat(parts);
  if(pdf.subarray(0,5).toString()!=='%PDF-')throw Error();
- return extractNotice(pdf,term)
+ return extractNotice(pdf,term,focus)
 }
 // CNINFO's public search is title-based. Only excerpts read from a matching
 // disclosure are eligible for inclusion in a model prompt.
@@ -53,10 +53,11 @@ function productMention(title,q){
  for(const name of others.sort((a,b)=>b.length-a.length))if(q!==name&&name.includes(q))value=value.replaceAll(name,' ');
  return value.includes(q.toLowerCase())
 }
-async function disclosures(q,read){
- const params=new URLSearchParams({pageNum:'1',pageSize:'20',column:'szse',tabName:'fulltext',searchkey:q,isHLtitle:'true'});
+async function disclosures(q,read,page,focus,more){
+ const params=new URLSearchParams({pageNum:String(page),pageSize:'20',column:'szse',tabName:'fulltext',searchkey:q,isHLtitle:'true'});
  const r=await json('https://www.cninfo.com.cn/new/fulltextSearch/full?'+params,{},6800);
  if(!Array.isArray(r.announcements)&&r.totalRecordNum!==0)throw Error();
+ if(r.hasMore||r.totalRecordNum>page*20||r.announcements?.length===20)more();
  const seen=new Set();
  const docs=(r.announcements||[]).flatMap(a=>{
   const title=clean(String(a.announcementTitle||'').replace(/<\/?em>/gi,'')).slice(0,128);
@@ -64,91 +65,133 @@ async function disclosures(q,read){
   if(!/^finalpage\/\d{4}-\d{2}-\d{2}\/\d+\.pdf$/i.test(key)||a.adjunctSize>3400||seen.has(key)||
     !productMention(title,q)||/套期保值|期货|交割|质押|担保|诉讼|减持|股份变动|监事会|股东大会|股票交易|辞职|独立意见/.test(title))return [];
   seen.add(key);
-  return [{title,url:'https://static.cninfo.com.cn/'+key,score:Number(/建设|技改|投资|产能|项目|生产|工艺|扩建|改造/.test(title))}]
- }).sort((a,b)=>b.score-a.score).slice(0,2);
- const pages=await Promise.allSettled(docs.map(d=>read(d.url,q)));
+  return [{title,url:'https://static.cninfo.com.cn/'+key,score:focus.split(/\s+/).filter(s=>s&&title.includes(s)).length*3+Number(/建设|技改|投资|产能|项目|生产|工艺|扩建|改造/.test(title))}]
+ }).sort((a,b)=>b.score-a.score).slice(0,3);
+ const pages=await Promise.allSettled(docs.map(d=>read(d.url,q,focus)));
  return docs.map((d,i)=>{
   const match=pages[i].status==='fulfilled'&&pages[i].value;
   return match?{title:'巨潮资讯 · '+d.title+' · 第'+match.page+'页',url:d.url+'#page='+match.page,text:clean(match.text)}:
    {title:'巨潮资讯 · '+d.title,url:d.url,text:'未提取到相关正文，点击查看原公告。',linkOnly:true}
  })
 }
-async function online({term,english,domestic=false},read=announcement){
+async function online({term,english,domestic=false,focus='',translation='',page=1,cursor='*'},read=announcement){
  if(typeof term!=='string'||!term.trim()||term.length>96)throw Error('请输入具体品种');
- const q=term.trim();
+ if(!Number.isInteger(page)||page<1||page>100)throw Error('页码无效');
+ const q=term.trim(),enc=encodeURIComponent;
  const keyword=typeof english==='string'&&english.length<=96&&english.trim()||q;
- const enc=encodeURIComponent;
- const phrase=enc(keyword+(/^[a-z0-9 -]+$/i.test(keyword)&&keyword.split(' ').length<=3?' industrial production applications':''));
- const jobs=[],errors=[];
+ const intent=typeof focus==='string'?clean(focus).slice(0,64):'';
+ const direction=intent&&typeof translation==='string'&&translation.trim()?clean(translation).slice(0,96):intent;
+ const quote=t=>'"'+t.replace(/["\\\r\n]/g,' ').trim()+'"';
+ const agency={'User-Agent':'ChemicalChainAtlas/0.1.31 (https://github.com/zoeyzhang233666/chemical-chain-atlas)'};
+ const jobs=[],errors=[],get=url=>json(url,{headers:agency},8400,2400000);
  const push=(name,job)=>jobs.push({name,job});
- const get=url=>json(url,{},9200,1800000);
- push('巨潮资讯',()=>disclosures(q,read));
+ let more=false,nextCursor=null;
+ const batch=(items,n,total)=>{if(total>page*n||(!total&&items.length>=n))more=true;return items};
+ const doi=value=>/^10\.\d{4,9}\/[-a-z0-9._;()/:]+$/i.test(value)?'https://doi.org/'+value:'';
+ const all=v=>v==null?[]:Array.isArray(v)?v:[v];
+ const compact=v=>clean(v).normalize('NFKC').toLowerCase().replace(/[\s\-]/g,'');
+ const contains=(s,w)=>compact(s).includes(compact(w));
+ const evidence=(source,title,body,url,year)=>{
+  title=clean(title);const text=clean(body),content=title+' '+text;
+  if(!title||!url||text.length<45||![keyword,q].some(w=>contains(content,w)))return [];
+  const index=text.toLowerCase().indexOf(keyword.toLowerCase());
+  const start=Math.max(0,index-150);
+  return [{title:source+' · '+(year?String(year).slice(0,4)+' ':'')+title.slice(0,128),url,
+   text:(start?'…':'')+text.slice(start,start+760)+(start+760<text.length?'…':'')}]
+ };
+ const safeWords=direction.replace(/[^\p{L}\p{N} -]/gu,' ').trim().split(/\s+/).filter(Boolean).slice(0,7);
+ const topic=quote(keyword),query=keyword+' '+(direction||'industrial production applications');
+ push('巨潮资讯',()=>disclosures(q,read,page,intent,()=>{more=true}));
  if(!domestic){
-  push('PubChem',async()=>{
-   const data=await get('https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/name/'+enc(keyword)+'/description/JSON');
-   const items=data?.InformationList?.Information||[];
-   const ids=new Set(items.map(v=>v.CID).filter(Boolean));
-   if(ids.size!==1)return [];
-   const cid=items[0].CID;
-   if(!Number.isSafeInteger(cid)||cid<1)return [];
-   const text=items.filter(d=>d.Description).slice(0,2).map(d=>clean(d.Description)).join(' ').slice(0,800);
-   return text?[{title:'PubChem · '+clean(items[0].Title||keyword)+' · CID '+cid,url:'https://pubchem.ncbi.nlm.nih.gov/compound/'+cid,text}]:[]
-  });
+  if(page===1){
+   push('PubChem',async()=>{
+    const data=await get('https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/name/'+enc(keyword)+'/description/JSON');
+    const items=data?.InformationList?.Information||[];
+    const ids=new Set(items.map(v=>v.CID).filter(Boolean));
+    if(ids.size!==1)return [];
+    const cid=items[0].CID;
+    if(!Number.isSafeInteger(cid)||cid<1)return [];
+    const text=items.filter(d=>d.Description).slice(0,3).map(d=>clean(d.Description)).join(' ').slice(0,880);
+    return text?[{title:'PubChem · '+clean(items[0].Title||keyword)+' · CID '+cid,url:'https://pubchem.ncbi.nlm.nih.gov/compound/'+cid,text}]:[]
+   });
+   for(const [lang,name,key] of [['zh','中文维基百科',q],['en','英文维基百科',keyword]]){
+    if(lang==='en'&&!/[a-z]/i.test(key))continue;
+    push(name,async()=>{
+     const domain='https://'+lang+'.wikipedia.org';
+     const r=await get(domain+'/w/api.php?action=query&prop=extracts&exintro=1&explaintext=1&redirects=1&converttitles=1&format=json&formatversion=2&titles='+enc(key));
+     return (r.query?.pages||[]).filter(p=>p.extract&&!/消歧|消歧義|may refer to/i.test(p.extract.slice(0,80))).map(p=>({
+      title:name+' · '+clean(p.title),url:domain+'/wiki/'+enc(p.title),text:clean(p.extract).slice(0,720)
+     }))
+    })
+   }
+  }
   push('OpenAlex',async()=>{
-   const r=await get('https://api.openalex.org/works?search='+phrase+'&per_page=7&select=id,title,publication_year,abstract_inverted_index');
-   return r.results.flatMap(w=>{
-    if(!w.abstract_inverted_index||!/^https:\/\/openalex.org\/W\d+$/i.test(w.id)||!w.title)return [];
+   const r=await get('https://api.openalex.org/works?search='+enc(query)+'&per_page=16&page='+page+'&select=id,title,publication_year,abstract_inverted_index');
+   return batch(r.results,16,r.meta?.count).flatMap(w=>{
+    if(!w.abstract_inverted_index||!/^https:\/\/openalex.org\/W\d+$/i.test(w.id))return [];
     const words=[];
-    for(const [word,positions] of Object.entries(w.abstract_inverted_index))for(const i of positions)if(Number.isInteger(i)&&i>=0&&i<125)words[i]=word;
-    const text=clean(words.join(' ')).slice(0,720);
-    return text?[{title:'OpenAlex · '+(w.publication_year||'')+' '+clean(w.title).slice(0,130),url:w.id,text}]:[]
-   }).slice(0,3)
+    for(const [word,positions] of Object.entries(w.abstract_inverted_index))for(const i of positions)if(Number.isInteger(i)&&i>=0&&i<350)words[i]=word;
+    return evidence('OpenAlex',w.title,words.join(' '),w.id,w.publication_year)
+   })
   });
   push('Crossref',async()=>{
-   const r=await get('https://api.crossref.org/works?query.title='+enc(keyword)+'&rows=12&select=DOI,title,abstract');
-   return r.message.items.flatMap(i=>{
-    if(!/^10\.\d{4,9}\/[-a-z0-9._;()/:]+$/i.test(i.DOI)||!i.title?.[0]||!clean(i.abstract))return [];
-    return [{title:'Crossref · '+clean(i.title[0]).slice(0,135),url:'https://doi.org/'+i.DOI,text:clean(i.abstract).slice(0,720)}]
-   }).slice(0,3)
+   const r=await get('https://api.crossref.org/works?query.title='+enc(keyword+(direction?' '+direction:''))+'&rows=20&offset='+20*(page-1)+'&select=DOI,title,abstract,published');
+   return batch(r.message.items,20,r.message['total-results']).flatMap(i=>evidence('Crossref',i.title?.[0],i.abstract,doi(i.DOI),i.published?.['date-parts']?.[0]?.[0]))
   });
-  push('Europe PMC',async()=>{
-   const term=keyword.replace(/["\\\r\n]/g,' ').trim();
-   if(!term)return [];
-   const q='TITLE_ABS:"'+term+'" AND HAS_ABSTRACT:Y AND (TITLE_ABS:production OR TITLE_ABS:industrial OR TITLE_ABS:application)';
-   const r=await get('https://www.ebi.ac.uk/europepmc/webservices/rest/search?query='+enc(q)+'&resultType=core&format=json&pageSize=4');
-   return r.resultList.result.flatMap(w=>{
-    const text=clean(w.abstractText);
-    if(!text||!w.title||!/^(\d+|PMC\d+)$/.test(w.id)||!['MED','PMC'].includes(w.source))return [];
-    const index=text.toLowerCase().indexOf(term.toLowerCase());
-    if(index<0)return [];
-    const start=Math.max(0,index-140);
-    return [{title:'Europe PMC · '+(w.pubYear||'')+' '+clean(w.title).slice(0,130),text:(start?'…':'')+text.slice(start,start+635),url:'https://europepmc.org/article/'+w.source+'/'+w.id}]
-   }).slice(0,2)
+  if(typeof cursor==='string'&&cursor.length<=1200)push('Europe PMC',async()=>{
+   const filter=(safeWords.length?safeWords:['production','industrial','application']).map(w=>'TITLE_ABS:'+quote(w)).join(' OR ');
+   const search='TITLE_ABS:'+topic+' AND HAS_ABSTRACT:Y AND ('+filter+')';
+   const r=await get('https://www.ebi.ac.uk/europepmc/webservices/rest/search?query='+enc(search)+'&resultType=core&format=json&pageSize=12&cursorMark='+enc(cursor));
+   if(r.nextCursorMark&&r.nextCursorMark!==cursor&&r.hitCount>12*page){nextCursor=r.nextCursorMark;more=true}
+   return r.resultList.result.flatMap(w=>/^(?:MED\/\d+|PMC\/PMC\d+)$/.test(w.source+'/'+w.id)?
+    evidence('Europe PMC',w.title,w.abstractText,'https://europepmc.org/article/'+w.source+'/'+w.id,w.pubYear):[])
   });
-  push('维基百科',async()=>{
-   const w=await get('https://zh.wikipedia.org/api/rest_v1/page/summary/'+enc(q));
-   return w.extract&&w.type!=='disambiguation'?[{title:'维基百科 · '+w.title,url:'https://zh.wikipedia.org/wiki/'+enc(w.title),text:clean(w.extract).slice(0,620)}]:[]
+  push('OSTI',async()=>{
+   const r=await get('https://www.osti.gov/api/v1/records?q='+enc(topic+' '+(direction||'industrial'))+'&rows=12&page='+page);
+   return batch(r,12).flatMap(w=>/^\d+$/.test(w.osti_id)?
+    evidence('OSTI',w.title,w.description,'https://www.osti.gov/biblio/'+w.osti_id,w.publication_date):[])
   });
+  push('DataCite',async()=>{
+   const filter=safeWords.length?' AND descriptions.description:('+safeWords.map(quote).join(' OR ')+')':'';
+   const r=await get('https://api.datacite.org/dois?query='+enc('titles.title:'+topic+filter)+'&page[size]=12&page[number]='+page);
+   return batch(r.data,12,r.meta?.total).flatMap(w=>{
+    const a=w.attributes,d=a.descriptions||[];
+    return evidence('DataCite',a.titles?.[0]?.title,(d.find(i=>i.descriptionType==='Abstract')||d[0])?.description,doi(w.id),a.publicationYear)
+   })
+  });
+  push('OpenAIRE',async()=>{
+   const r=await get('https://api.openaire.eu/search/publications?keywords='+enc(query)+'&format=json&size=12&page='+page);
+   return batch(all(r.response.results?.result),12,Number(r.response.header?.total?.$)).flatMap(w=>{
+    const a=w.metadata?.['oaf:entity']?.['oaf:result'];if(!a)return [];
+    const id=all(a.pid).find(i=>i['@classid']==='doi')?.$;
+    return evidence('OpenAIRE',all(a.title)[0]?.$,all(a.description)[0]?.$,doi(id),a.dateofacceptance?.$)
+   })
+  })
  }
  const results=await Promise.allSettled(jobs.map(x=>x.job()));
  const items=[],seen=new Set();
  results.forEach((v,i)=>{
-  if(v.status==='rejected'){errors.push(jobs[i].name+' 本次未能连接或无条目');return}
+  if(v.status==='rejected'){errors.push(jobs[i].name);return}
   for(const x of v.value){
-   const k=x.title.replace(/^.*? · (\d{4} )?/,'').replace(/\s+/g,'').toLowerCase();
+   // A substitution study is useful background, never direct evidence of consumption.
+   const name=compact(keyword);
+   if((name&&compact(x.title).includes(name+'free'))||/不含|无钛白|替代品|替代研究|alternatives? to|replacement of/i.test(x.title))x.alternative=true;
+   const k=compact(x.title.replace(/^.*? · (\d{4} )?/,''));
    if(!seen.has(k)&&!seen.has(x.url)){items.push(x);seen.add(k);seen.add(x.url)}
   }
  });
- return {items,errors}
+ const rank=x=>{
+  const t=x.title+' '+x.text;
+  return (x.linkOnly||x.alternative?-15:0)+Number(!!intent&&intent.split(/\s+/).some(w=>w&&t.includes(w)))*8+
+   safeWords.filter(w=>contains(t,w)).length*4+Number(contains(x.title,keyword)||contains(x.title,q))*3+
+   Number(/产业链|工业|原料|产能|下游|应用|feedstock|industrial|manufactur|production|application|processing/i.test(t))*2+
+   Number(/巨潮资讯|PubChem/.test(x.title))*4-Number(/维基百科/.test(x.title))*3
+ };
+ if(intent)items.sort((a,b)=>rank(b)-rank(a));
+ return {items,errors,more,nextCursor,page}
 }
-function parseOutput(text){
- if(typeof text!=='string'||text.length>90000)throw Error('未收到可用图文，请检查模型或重试');
- const cleaned=text.replace(/<think>[\s\S]*?<\/think>/gi,'').trim();
- let data;
- try{data=JSON.parse(cleaned.slice(cleaned.indexOf('{'),cleaned.lastIndexOf('}')+1))}catch{throw Error('模型返回的数据不完整，请缩小主题范围后重试')}
- if(data?.error)throw Error('资料不足，建议补充行业用途、别名或工艺线索再生成');
- return data
-}
+
+const {parseOutput,generate}=require('./atlas-stream.cjs');
 function createModel(profile,storage){
  const file=path.join(profile,'atlas-model-v1.json');
  let ephemeral;
@@ -161,8 +204,12 @@ function createModel(profile,storage){
   }
   throw Error('请先在设置中填写 APIHub 密钥')
  };
- let generating=false;
- return async(cmd,payload={})=>{
+ let generating;
+ return async(cmd,payload={},notify=()=>{},check)=>{
+  if(cmd==='cancel'){
+   if(generating&&payload.id===generating.id){generating.controller.abort();return true}
+   return false
+  }
   if(cmd==='status')return status();
   if(cmd==='online')return online(payload);
   if(cmd==='clear'){if(fs.existsSync(file))fs.unlinkSync(file);ephemeral=undefined;return status()}
@@ -189,12 +236,13 @@ function createModel(profile,storage){
   if(typeof topic!=='string'||!topic.trim()||topic.length>48||typeof material!=='string'||material.length>12000)throw Error('品种过长或参考资料超出限制');
   const user=JSON.stringify({topic,material,previous});
   if(user.length>33000)throw Error('参考资料太长，请减少所选内容');
-  generating=true;
+  const id=typeof payload.id==='string'?payload.id.slice(0,80):randomUUID();
+  const controller=new AbortController();
+  generating={id,controller};
   try{
-   const r=await json(base+'/chat/completions',{method:'POST',headers,body:JSON.stringify({model:config.model,temperature:0.25,stream:false,messages:[{role:'system',content:system},{role:'user',content:user}]})},180000,420000);
-   const data=parseOutput(r?.choices?.[0]?.message?.content);
-   return {data,model:config.model}
-  }finally{generating=false}
+   return await generate({url:base+'/chat/completions',headers,model:config.model,system,user,
+    cancel:controller.signal,progress:info=>notify({id,...info}),check})
+  }finally{generating=undefined}
  }
 }
 module.exports={createModel,parseOutput,online,extractNotice};

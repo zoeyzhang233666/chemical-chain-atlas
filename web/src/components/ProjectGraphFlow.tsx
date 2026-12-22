@@ -1,7 +1,7 @@
 import {Entry} from "./Library";
 import { PageNumber, Highlight } from "./MentionDialog";
 import { matchLabel } from "../lib/search-field";
-import { Component, useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
+import { Component, useLayoutEffect, useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import {
   Background,
   BackgroundVariant,
@@ -181,6 +181,222 @@ export function ProjectGraphFlow(props: GraphProps) {
   );
 }
 
+// Typing, IME composition and transient suggestions must never re-layout the graph.
+function GraphSearchBox(props: GraphProps & {
+  eventDisplayLimit: number;
+  control: { current: ((value: string) => void) | null };
+  revealSuggestion: (suggestion: GraphSuggestion) => void;
+  children: ReactNode;
+}) {
+  const { eventDisplayLimit, revealSuggestion, control } = props;
+  const [graphQuery, setGraphQuery] = useState("");
+  const [composingGraphQuery, setComposingGraphQuery] = useState(false);
+  const [suggestionsOpen, setSuggestionsOpen] = useState(false);
+  const [remoteSuggestionState, setRemoteSuggestionState] = useState<{
+    query: string;
+    loading: boolean;
+    suggestions: GraphSuggestion[];
+  }>({ query: "", loading: false, suggestions: [] });
+  useLayoutEffect(() => {
+    control.current = (value) => {
+      setGraphQuery(value);
+      setSuggestionsOpen(false);
+    };
+    return () => { control.current = null; };
+  }, [control]);
+  const localSuggestions = useMemo(
+    () => props.onRequestSuggestions ? [] : rankGraphSuggestions(props.graph, graphQuery, 10, eventDisplayLimit),
+    [eventDisplayLimit, graphQuery, props.graph, props.onRequestSuggestions],
+  );
+  const normalizedSuggestionQuery = graphQuery.trim();
+  const remoteSuggestions = useMemo(
+    () =>
+      remoteSuggestionState.query === normalizedSuggestionQuery
+        ? remoteSuggestionState.suggestions.map(item => item.kind === "entity"
+            ? {...item, visibleEventCount: Math.min(item.relatedEventCount ?? 0, eventDisplayLimit)}
+            : item)
+        : [],
+    [normalizedSuggestionQuery, remoteSuggestionState, eventDisplayLimit],
+  );
+  const suggestions = useMemo(
+    () =>
+      diversifyGraphSuggestions(
+        [...remoteSuggestions, ...localSuggestions].sort(compareGraphSuggestions),
+        10,
+      ),
+    [localSuggestions, remoteSuggestions],
+  );
+  const suggestionsLoading =
+    Boolean(normalizedSuggestionQuery && props.onRequestSuggestions) &&
+    (remoteSuggestionState.query !== normalizedSuggestionQuery ||
+      remoteSuggestionState.loading);
+  useEffect(() => {
+    const query = graphQuery.trim();
+    if (!query || composingGraphQuery || !suggestionsOpen || !props.onRequestSuggestions) {
+      setRemoteSuggestionState({ query: "", loading: false, suggestions: [] });
+      return;
+    }
+
+    const controller = new AbortController();
+    setRemoteSuggestionState({ query, loading: true, suggestions: [] });
+    const timer = window.setTimeout(() => {
+      void props
+        .onRequestSuggestions?.(query, controller.signal)
+        .then((items) => {
+          if (controller.signal.aborted) return;
+          setRemoteSuggestionState({
+            query,
+            loading: false,
+            suggestions: items.map((item) => ({
+              ...item,
+              remote: true,
+            })),
+          });
+        })
+        .catch(() => {
+          if (controller.signal.aborted) return;
+          setRemoteSuggestionState({ query, loading: false, suggestions: [] });
+        });
+    }, 260);
+
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [
+    composingGraphQuery,
+    graphQuery,
+    props.onRequestSuggestions,
+    suggestionsOpen,
+  ]);
+  function selectSuggestion(suggestion: GraphSuggestion) {
+    if (!props.onSearch) {
+      revealSuggestion(suggestion);
+      return;
+    }
+    // Keep a full-text query active even if the user chose a single preview.
+    const term = suggestion.kind === "entity" ? suggestion.label : graphQuery.trim();
+    setGraphQuery(term);
+    setSuggestionsOpen(false);
+    props.onSearch(term);
+    if (suggestion.kind === "chunk") props.onOpenChunk(suggestion.id);
+    if (suggestion.kind === "event") props.onOpenEvent(suggestion.id);
+  }
+
+  return <>
+      <div className="atlas-graph-toolbar pointer-events-auto flex w-fit max-w-full flex-wrap items-center gap-2 rounded-xl border border-border bg-background/90 p-2 shadow-[0_10px_30px_rgba(24,36,58,0.08)] backdrop-blur">
+        {props.children}
+        <Entry term={graphQuery || props.focus?.query} chain/><Entry term={graphQuery || props.focus?.query}/>
+      </div>
+      <div className="pointer-events-auto relative mt-2 w-full max-w-[520px]">
+        <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
+        <input
+          value={graphQuery}
+          maxLength={120}
+          onChange={(event) => {
+            const nextQuery = event.target.value;
+            setGraphQuery(nextQuery);
+            setSuggestionsOpen(true);
+          }}
+          onCompositionStart={() => setComposingGraphQuery(true)}
+          onCompositionEnd={(event) => {
+            setComposingGraphQuery(false);
+            setGraphQuery(event.currentTarget.value);
+            setSuggestionsOpen(true);
+          }}
+          onFocus={() => setSuggestionsOpen(true)}
+          onKeyDown={(event) => {
+            if (event.nativeEvent.isComposing) {
+              return;
+            }
+            if (event.key === "Enter") {
+              event.preventDefault();
+              setSuggestionsOpen(false);
+              props.onSearch?.(graphQuery.trim());
+            }
+            if (event.key === "Escape") {
+              setSuggestionsOpen(false);
+            }
+          }}
+          placeholder={graphText(
+            props.language,
+            "搜索切片、实体或事件",
+            "Search chunks, entities or events",
+          )}
+          className="h-9 w-full rounded-lg border border-input bg-background/95 pl-9 pr-10 text-sm shadow-lg outline-none backdrop-blur focus-visible:ring-2 focus-visible:ring-ring"
+        />
+        {(graphQuery || props.focus?.query) && (
+          <button
+            type="button"
+            aria-label={graphText(props.language, "清除图谱搜索", "Clear graph search")}
+            title={graphText(props.language, "清除图谱搜索", "Clear graph search")}
+            className="absolute right-1 top-0.5 flex h-8 w-8 items-center justify-center rounded-lg text-muted-foreground hover:bg-accent hover:text-foreground"
+            onClick={() => {
+              setGraphQuery("");
+              setSuggestionsOpen(false);
+              props.onSearch?.("");
+            }}
+          >
+            <X className="h-4 w-4" />
+          </button>
+        )}
+        {suggestionsOpen && !composingGraphQuery && graphQuery.trim() ? (
+          <div className="absolute inset-x-0 top-full mt-1 max-h-72 overflow-y-auto rounded-lg border border-border bg-background p-1 shadow-xl">
+            <div className="flex flex-wrap items-center justify-between gap-1 border-b border-border p-1 text-xs">
+              <button type="button" className="rounded-md px-2 py-2 font-medium text-primary hover:bg-accent"
+                onMouseDown={e => e.preventDefault()}
+                onClick={() => { setSuggestionsOpen(false); props.onSearch?.(graphQuery.trim()); }}>
+                {graphText(props.language, "搜索全部关联事件 ↵", "Search all related events ↵")}
+              </button>
+              {props.onSearchText && <button type="button" className="rounded-md px-2 py-2 text-primary hover:bg-accent"
+                onMouseDown={e => e.preventDefault()}
+                onClick={() => { setSuggestionsOpen(false); props.onSearchText?.(graphQuery.trim()); }}>
+                {graphText(props.language, "查看原文", "Source text")}
+              </button>}
+            </div>
+            {suggestions.length > 0 ? (
+              suggestions.map((suggestion) => (
+                <button
+                  key={graphSuggestionDedupeKey(suggestion)}
+                  type="button"
+                  className="flex w-full items-center justify-between gap-3 rounded-md px-3 py-2 text-left hover:bg-accent"
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => selectSuggestion(suggestion)}
+                >
+                  <span className="min-w-0 text-sm">
+                    <span className="block truncate"><RichTextFragment text={suggestion.label} /></span>
+                    {suggestion.snippet && suggestion.matchField !== "title" && suggestion.matchField !== "heading" &&
+                      <span className="block truncate text-xs text-muted-foreground">{suggestion.snippet}</span>}
+                  </span>
+                  <span className="shrink-0 text-[11px] text-muted-foreground">
+                    {suggestion.matchField ? matchLabel(suggestion.matchField, props.language) :
+                      formatGraphSuggestionKindLabel(suggestion, props.language)}
+                  </span>
+                </button>
+              ))
+            ) : suggestionsLoading ? (
+              <div className="px-3 py-2 text-xs text-muted-foreground">
+                {graphText(
+                  props.language,
+                  "正在搜索全项目知识库…",
+                  "Searching the full project knowledge base…",
+                )}
+              </div>
+            ) : (
+              <div className="px-3 py-2 text-xs text-muted-foreground">
+                {graphText(
+                  props.language,
+                  "没有找到匹配的切片、实体或事件",
+                  "No matching chunk, entity or event found",
+                )}
+              </div>
+            )}
+          </div>
+        ) : null}
+      </div>
+  </>;
+}
+
 function ProjectGraphCanvas(props: GraphProps) {
   const initialEntityIds = useMemo(
     () =>
@@ -218,14 +434,7 @@ function ProjectGraphCanvas(props: GraphProps) {
   });
   const [sceneUnavailable, setSceneUnavailable] = useState(false);
   const camera = useRef<{ x: number; y: number; z: number } | null>(null);
-  const [graphQuery, setGraphQuery] = useState("");
-  const [composingGraphQuery, setComposingGraphQuery] = useState(false);
-  const [suggestionsOpen, setSuggestionsOpen] = useState(false);
-  const [remoteSuggestionState, setRemoteSuggestionState] = useState<{
-    query: string;
-    loading: boolean;
-    suggestions: GraphSuggestion[];
-  }>({ query: "", loading: false, suggestions: [] });
+  const queryControl = useRef<((value: string) => void) | null>(null);
   const [activeQueryLabel, setActiveQueryLabel] = useState("");
   const [queryLinkedNodeIds, setQueryLinkedNodeIds] = useState<Set<string>>(
     new Set(),
@@ -328,6 +537,11 @@ function ProjectGraphCanvas(props: GraphProps) {
   } | null>(null);
   const effectiveFocus =
     props.focus && props.focus.key !== ignoredFocusKey ? props.focus : null;
+
+  // A late graph response or a page change must not overwrite a newer draft.
+  useEffect(() => {
+    if (effectiveFocus) queryControl.current?.(effectiveFocus.query);
+  }, [effectiveFocus?.key]);
 
   const entityById = useMemo(
     () => new Map(props.graph.entities.map((entity) => [entity.id, entity])),
@@ -434,30 +648,6 @@ function ProjectGraphCanvas(props: GraphProps) {
     [props.graph],
   );
   const eventDisplayLimit = props.graph.eventPage?.pageSize ?? getGraphEventDisplayLimit(layoutStyle);
-  const localSuggestions = useMemo(
-    () => props.onRequestSuggestions ? [] : rankGraphSuggestions(props.graph, graphQuery, 10, eventDisplayLimit),
-    [eventDisplayLimit, graphQuery, props.graph, props.onRequestSuggestions],
-  );
-  const normalizedSuggestionQuery = graphQuery.trim();
-  const remoteSuggestions = useMemo(
-    () =>
-      remoteSuggestionState.query === normalizedSuggestionQuery
-        ? remoteSuggestionState.suggestions
-        : [],
-    [normalizedSuggestionQuery, remoteSuggestionState],
-  );
-  const suggestions = useMemo(
-    () =>
-      diversifyGraphSuggestions(
-        [...remoteSuggestions, ...localSuggestions].sort(compareGraphSuggestions),
-        10,
-      ),
-    [localSuggestions, remoteSuggestions],
-  );
-  const suggestionsLoading =
-    Boolean(normalizedSuggestionQuery && props.onRequestSuggestions) &&
-    (remoteSuggestionState.query !== normalizedSuggestionQuery ||
-      remoteSuggestionState.loading);
   const visibleGraphScope = useMemo(
     () =>
       buildVisibleGraphScope({
@@ -641,50 +831,6 @@ function ProjectGraphCanvas(props: GraphProps) {
     setViewport,
   ]);
 
-  useEffect(() => {
-    const query = graphQuery.trim();
-    if (!query || composingGraphQuery || !suggestionsOpen || !props.onRequestSuggestions) {
-      setRemoteSuggestionState({ query: "", loading: false, suggestions: [] });
-      return;
-    }
-
-    const controller = new AbortController();
-    setRemoteSuggestionState({ query, loading: true, suggestions: [] });
-    const timer = window.setTimeout(() => {
-      void props
-        .onRequestSuggestions?.(query, controller.signal)
-        .then((items) => {
-          if (controller.signal.aborted) return;
-          setRemoteSuggestionState({
-            query,
-            loading: false,
-            suggestions: items.map((item) => ({
-              ...item,
-              remote: true,
-              visibleEventCount:
-                item.kind === "entity"
-                  ? Math.min(item.relatedEventCount ?? 0, eventDisplayLimit)
-                  : undefined,
-            })),
-          });
-        })
-        .catch(() => {
-          if (controller.signal.aborted) return;
-          setRemoteSuggestionState({ query, loading: false, suggestions: [] });
-        });
-    }, 260);
-
-    return () => {
-      window.clearTimeout(timer);
-      controller.abort();
-    };
-  }, [
-    eventDisplayLimit,
-    composingGraphQuery,
-    graphQuery,
-    props.onRequestSuggestions,
-    suggestionsOpen,
-  ]);
 
   useEffect(() => {
     if (effectiveFocus || (props.graph.scope === "focus" && !props.entityScope)) return;
@@ -794,12 +940,10 @@ function ProjectGraphCanvas(props: GraphProps) {
       setSelectedNodeId(null);
       setSelectedEntityTypes(buildSelectedEntityTypes(queryScopeEntityIds, entityById));
     }
-    setGraphQuery(effectiveFocus.query);
     setActiveQueryLabel(
       `${graphText(props.language, "当前搜索", "Search")} · ${effectiveFocus.query}`,
     );
     setQueryLinkedNodeIds(new Set(queryScopeEntityIds));
-    setSuggestionsOpen(false);
     setLayoutRevision((current) => current + 1);
     shouldFitViewRef.current = true;
   }, [
@@ -1136,7 +1280,6 @@ function ProjectGraphCanvas(props: GraphProps) {
       setSelectedNodeId(null);
       setSelectedEntityTypes(new Set());
     }
-    setGraphQuery(input.label);
     setActiveQueryLabel(
       `${graphText(props.language, "当前搜索", "Search")} · ${input.label}`,
     );
@@ -1144,23 +1287,8 @@ function ProjectGraphCanvas(props: GraphProps) {
       new Set(visibleEventIds.length > 0 ? visibleEventIds : input.sourceEntityIds),
     );
     setActiveEventBatch(input);
-    setSuggestionsOpen(false);
     setLayoutRevision((current) => current + 1);
     shouldFitViewRef.current = true;
-  }
-
-  function selectSuggestion(suggestion: GraphSuggestion) {
-    if (!props.onSearch) {
-      revealSuggestion(suggestion);
-      return;
-    }
-    // Keep a full-text query active even if the user chose a single preview.
-    const term = suggestion.kind === "entity" ? suggestion.label : graphQuery.trim();
-    setGraphQuery(term);
-    setSuggestionsOpen(false);
-    props.onSearch(term);
-    if (suggestion.kind === "chunk") props.onOpenChunk(suggestion.id);
-    if (suggestion.kind === "event") props.onOpenEvent(suggestion.id);
   }
 
   function revealSuggestion(suggestion: GraphSuggestion) {
@@ -1171,6 +1299,7 @@ function ProjectGraphCanvas(props: GraphProps) {
       const suggestionEntityIds = suggestion.entityIds?.length
         ? suggestion.entityIds
         : [suggestion.id];
+      queryControl.current?.(suggestion.label);
       applyEventBatch({
         label: suggestion.label,
         sourceEntityIds: suggestionEntityIds,
@@ -1209,14 +1338,13 @@ function ProjectGraphCanvas(props: GraphProps) {
     setFocusedEventIds(eventIds);
     setSelectedNodeId(null);
     setSelectedEntityTypes(new Set());
-    setGraphQuery(suggestion.label);
+    queryControl.current?.(suggestion.label);
     setActiveQueryLabel(
       `${graphText(props.language, "当前搜索", "Search")} · ${suggestion.label}`,
     );
     setQueryLinkedNodeIds(
       new Set(eventIds.size > 0 ? [...eventIds] : [suggestion.id]),
     );
-    setSuggestionsOpen(false);
     setLayoutRevision((current) => current + 1);
     shouldFitViewRef.current = true;
   }
@@ -1376,7 +1504,7 @@ function ProjectGraphCanvas(props: GraphProps) {
         }
       `}</style>
       <div ref={graphToolbarRef} className="pointer-events-none absolute inset-x-3 top-3 z-20">
-      <div className="atlas-graph-toolbar pointer-events-auto flex w-fit max-w-full flex-wrap items-center gap-2 rounded-xl border border-border bg-background/90 p-2 shadow-[0_10px_30px_rgba(24,36,58,0.08)] backdrop-blur">
+      <GraphSearchBox {...props} eventDisplayLimit={eventDisplayLimit} control={queryControl} revealSuggestion={revealSuggestion}>
         <div role="group" aria-label={graphText(props.language, "图谱视图", "Graph view")} className="flex gap-1">
           <Button type="button" size="sm" variant={mode === "2d" ? "default" : "outline"}
             aria-pressed={mode === "2d"} onClick={() => setMode("2d")}>2D</Button>
@@ -1421,114 +1549,7 @@ function ProjectGraphCanvas(props: GraphProps) {
         {sceneUnavailable && <span className="text-xs text-muted-foreground" role="status">
           {graphText(props.language, "当前设备无法使用 3D，已返回 2D。", "3D is unavailable on this device. Returned to 2D.")}
         </span>}
-        <Entry term={graphQuery || props.focus?.query} chain/><Entry term={graphQuery || props.focus?.query}/>
-      </div>
-      <div className="pointer-events-auto relative mt-2 w-full max-w-[520px]">
-        <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
-        <input
-          value={graphQuery}
-          maxLength={120}
-          onChange={(event) => {
-            const nextQuery = event.target.value;
-            setGraphQuery(nextQuery);
-            setSuggestionsOpen(true);
-          }}
-          onCompositionStart={() => setComposingGraphQuery(true)}
-          onCompositionEnd={(event) => {
-            setComposingGraphQuery(false);
-            setGraphQuery(event.currentTarget.value);
-            setSuggestionsOpen(true);
-          }}
-          onFocus={() => setSuggestionsOpen(true)}
-          onKeyDown={(event) => {
-            if (event.nativeEvent.isComposing) {
-              return;
-            }
-            if (event.key === "Enter") {
-              event.preventDefault();
-              setSuggestionsOpen(false);
-              props.onSearch?.(graphQuery.trim());
-            }
-            if (event.key === "Escape") {
-              setSuggestionsOpen(false);
-            }
-          }}
-          placeholder={graphText(
-            props.language,
-            "搜索切片、实体或事件",
-            "Search chunks, entities or events",
-          )}
-          className="h-9 w-full rounded-lg border border-input bg-background/95 pl-9 pr-10 text-sm shadow-lg outline-none backdrop-blur focus-visible:ring-2 focus-visible:ring-ring"
-        />
-        {(graphQuery || props.focus?.query) && (
-          <button
-            type="button"
-            aria-label={graphText(props.language, "清除图谱搜索", "Clear graph search")}
-            title={graphText(props.language, "清除图谱搜索", "Clear graph search")}
-            className="absolute right-1 top-0.5 flex h-8 w-8 items-center justify-center rounded-lg text-muted-foreground hover:bg-accent hover:text-foreground"
-            onClick={() => {
-              setGraphQuery("");
-              setSuggestionsOpen(false);
-              props.onSearch?.("");
-            }}
-          >
-            <X className="h-4 w-4" />
-          </button>
-        )}
-        {suggestionsOpen && !composingGraphQuery && graphQuery.trim() ? (
-          <div className="mt-1 max-h-72 overflow-y-auto rounded-lg border border-border bg-background p-1 shadow-xl">
-            <div className="flex flex-wrap items-center justify-between gap-1 border-b border-border p-1 text-xs">
-              <button type="button" className="rounded-md px-2 py-2 font-medium text-primary hover:bg-accent"
-                onMouseDown={e => e.preventDefault()}
-                onClick={() => { setSuggestionsOpen(false); props.onSearch?.(graphQuery.trim()); }}>
-                {graphText(props.language, "搜索全部关联事件 ↵", "Search all related events ↵")}
-              </button>
-              {props.onSearchText && <button type="button" className="rounded-md px-2 py-2 text-primary hover:bg-accent"
-                onMouseDown={e => e.preventDefault()}
-                onClick={() => { setSuggestionsOpen(false); props.onSearchText?.(graphQuery.trim()); }}>
-                {graphText(props.language, "查看原文", "Source text")}
-              </button>}
-            </div>
-            {suggestions.length > 0 ? (
-              suggestions.map((suggestion) => (
-                <button
-                  key={graphSuggestionDedupeKey(suggestion)}
-                  type="button"
-                  className="flex w-full items-center justify-between gap-3 rounded-md px-3 py-2 text-left hover:bg-accent"
-                  onMouseDown={(event) => event.preventDefault()}
-                  onClick={() => selectSuggestion(suggestion)}
-                >
-                  <span className="min-w-0 text-sm">
-                    <span className="block truncate"><RichTextFragment text={suggestion.label} /></span>
-                    {suggestion.snippet && suggestion.matchField !== "title" && suggestion.matchField !== "heading" &&
-                      <span className="block truncate text-xs text-muted-foreground">{suggestion.snippet}</span>}
-                  </span>
-                  <span className="shrink-0 text-[11px] text-muted-foreground">
-                    {suggestion.matchField ? matchLabel(suggestion.matchField, props.language) :
-                      formatGraphSuggestionKindLabel(suggestion, props.language)}
-                  </span>
-                </button>
-              ))
-            ) : suggestionsLoading ? (
-              <div className="px-3 py-2 text-xs text-muted-foreground">
-                {graphText(
-                  props.language,
-                  "正在搜索全项目知识库…",
-                  "Searching the full project knowledge base…",
-                )}
-              </div>
-            ) : (
-              <div className="px-3 py-2 text-xs text-muted-foreground">
-                {graphText(
-                  props.language,
-                  "没有找到匹配的切片、实体或事件",
-                  "No matching chunk, entity or event found",
-                )}
-              </div>
-            )}
-          </div>
-        ) : null}
-      </div>
+      </GraphSearchBox>
       </div>
       <EntityTypeFilterPanel
         language={props.language}

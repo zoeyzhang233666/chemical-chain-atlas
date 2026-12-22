@@ -1,12 +1,13 @@
 import {branchReading,crossSection,nodeChart,atlasMatch,sectorOf,withContext,contextOf,locations,traceLabel,entriesByKey} from '../../../src/library/handbook';
 import {useState,useEffect,useMemo,useRef,useLayoutEffect,Fragment,type ReactNode} from 'react';
-import {BookOpen,ChevronRight,ChevronLeft,Download,FileSearch,History,Library,Minus,Network,Plus,Scan,Search,Sparkles,Settings2,Globe2,ArrowUpRight} from 'lucide-react';
+import {BookOpen,ChevronRight,ChevronLeft,Download,Maximize2,Minimize2,FileSearch,History,Library,Minus,Network,Plus,Scan,Search,Sparkles,Settings2,Globe2,ArrowUpRight} from 'lucide-react';
 import {builtins,findMap,knownMember,directory,head,norm,identity,lookupName,layout,relatives,vector,markdown,type Sheet,type Citation} from '../../../src/library/presentation';
 import chemistry from '../../../src/data/chain-chemicals.json';
 import {bindShelf,centered,canFocus,focusTopics,officialNotes} from '../../../src/library/focus';
 import './panorama.css';
 
-type Bridge={chainModel?:(cmd:string,data?:any)=>Promise<any>;exportLibrary?:(kind:string,id:string,node?:string)=>Promise<string>;libraryBusy?:(flag:boolean)=>void};
+type GenerationUpdate={id:string;phase:string;chars:number;repair?:boolean};
+type Bridge={transferMaps?:(action:'save'|'load')=>Promise<any>;onModelProgress?:(fn:(v:GenerationUpdate)=>void)=>()=>void;chainModel?:(cmd:string,data?:any)=>Promise<any>;exportLibrary?:(kind:string,id:string,node?:string)=>Promise<string>;libraryBusy?:(flag:boolean)=>void};
 const machine=(window as Window&{atlasDesktop?:Bridge}).atlasDesktop;
 async function model(cmd:string,data?:unknown){
  if(!machine?.chainModel)throw Error('请在桌面版中使用模型服务');
@@ -52,7 +53,7 @@ export function ModelSettings({ready}:{ready?:(v:boolean)=>void}){
 }
 
 type Props={initial:string;nodeKey?:string;projectId?:string;search:(q:string)=>void;trace:(id:string,title:string)=>void};
-type Material=Citation&{text:string;linkOnly?:boolean};
+type Material=Citation&{text:string;linkOnly?:boolean;alternative?:boolean};
 function cite(s:Citation,trace:Props['trace']){
  if(s.url)return <a href={s.url} target="_blank" rel="noreferrer">{s.title} ↗</a>;
  if(s.event)return <button className="pn-link" onClick={()=>trace(s.event!,s.title)}>{s.title} ↗</button>;
@@ -63,7 +64,8 @@ type Go=(name:string,page?:Page)=>void;
 type Page='auto'|'links'|'local'|'chart'|'wiki'|'compose'|'history';
 function SagButtons({term,projectId}:{term:string;projectId?:string}){
  const lookup=(kind:'entity'|'event')=>window.dispatchEvent(new CustomEvent('atlas-library',{detail:{view:'sag',term,projectId,kind}}));
- return <><button className="lib-btn" onClick={()=>lookup('entity')}>查实体</button><button className="lib-btn" onClick={()=>lookup('event')}>相关事件</button></>
+ return <><button className="lib-btn" onClick={()=>lookup('entity')}>查实体</button><button className="lib-btn" onClick={()=>lookup('event')}>相关事件</button>
+ <button className="lib-btn" onClick={()=>window.dispatchEvent(new CustomEvent('atlas-open-graph',{detail:{term,projectId}}))}><Network size={15}/>知识超图</button></>
 }
 function SourceList({query,projectId,trace,choose}:{query:string;projectId?:string;trace:Props['trace'];choose?:(x:Material)=>ReactNode}){
  const [value,set]=useState<Material[]>(),[msg,say]=useState('正在检索本机资料…');
@@ -161,6 +163,60 @@ function Article({sheet,go,maps,search,trace,projectId,query}:{query:string;shee
   <div className="lib-row"><SagButtons term={sheet.topic} projectId={projectId}/></div><button className="lib-btn" onClick={()=>search(sheet.topic)}><FileSearch size={15}/>查原书</button>
  </aside></div></div>
 }
+// Keep the clock in a small component. Repainting the evidence list on every token is unnecessary.
+const stages:Record<string,[string,number]>={
+ stopping:['正在停止，保留已选资料',98],prepare:['整理所选原书、事件与资料',3],search:['查找公开资料并核对品名',7],
+ waiting:['已发出请求，等待模型响应',12],compatible:['切换兼容格式',13],analyze:['模型正在分析材料',18],
+ summary:['撰写导读',29],up:['梳理原料与上游工艺',38],down:['展开下游产品和应用',52],
+ wiki:['编写产业链 Wiki',74],validate:['校验图文与路径',93],repair:['补全图文并重新校验',94],
+ save:['写入本机专题库',98],preview:['准备修订预览',98]
+};
+function GenerationProgress({info,started,stop,estimate}:{info:GenerationUpdate;started:number;stop:()=>void;estimate:number}){
+ const [now,tick]=useState(Date.now);
+ useEffect(()=>{const timer=setInterval(()=>tick(Date.now()),1000);return()=>clearInterval(timer)},[]);
+ const [label,base]=stages[info.phase]||stages.waiting;
+ const seconds=Math.max(0,Math.floor((now-started)/1000));
+ const approx=Math.max(15,estimate);
+ const drift=info.phase==='analyze'?Math.min(9,Math.floor(seconds*12/approx)):
+  info.phase==='waiting'?Math.min(5,Math.floor(seconds*9/approx)):
+  ['up','summary','down','wiki'].includes(info.phase)?Math.min(info.phase==='wiki'?16:7,Math.floor(info.chars/240)):0;
+ const percent=info.repair?Math.min(97,94+Math.floor(base/28)):base+drift;
+ const remaining=Math.round(Math.max(approx-seconds,approx*(100-percent)/100*.55));
+ const hint=base>=98?'即将完成':info.repair?'正在自动修复，请稍候':seconds>approx*1.3?'用时超过估计，仍在等待响应':remaining>=60?'预计还需约 '+Math.ceil(remaining/30)*.5+' 分钟':'预计还需约 '+Math.ceil(remaining/5)*5+' 秒';
+ return <div className="pn-progress" role="status">
+  <div className="lib-row"><b>{info.repair&&info.phase!=='repair'?'自动修复 · ':''}{label}</b>
+   <span className="lib-grow"/><strong>{percent}%</strong>
+   {base<98&&<button className="lib-btn" type="button" onClick={stop}>停止生成</button>}</div>
+  <progress value={percent} max={100} aria-label="图文生成进度"/>
+  <small>已用 {seconds} 秒　·　{hint}{info.chars>0?'　·　已接收 '+info.chars.toLocaleString()+' 字':''}　·　按阶段估算</small>
+ </div>
+}
+// Only matched public vocabulary, or the user's explicit search-field edits, goes to search providers.
+const directions=[
+ ['光伏玻璃','solar glass'],['浮法玻璃','float glass'],['玻璃','glass'],['颜料','pigment'],['涂料','coatings'],['油漆','paints'],['塑料','plastics'],
+ ['胶黏剂','adhesives'],['胶粘剂','adhesives'],['电池','battery'],['锂电','lithium battery'],['光伏','photovoltaic'],
+ ['半导体','semiconductor'],['电子级','electronic grade'],['裂解','cracking'],['重整','reforming'],['炼油','refining'],['催化','catalysis'],
+ ['纤维','fiber'],['聚酯','polyester'],['合成橡胶','synthetic rubber'],['橡胶','rubber'],['纺织','textile'],['染料','dyes'],['薄膜','film'],
+ ['制药','pharmaceutical'],['农药','pesticides'],['肥料','fertilizer'],['水处理','water treatment'],['回收','recycling'],['副产','byproduct'],
+ ['上游','feedstock'],['原料','feedstock'],['工艺','process'],['生产','production'],['下游','applications'],['终端','end use'],['用途','uses'],['应用','applications'],
+ ['供应商','suppliers'],['供应链','supply chain'],['客户','market'],['产能','capacity'],['市场','market'],['中国','China']
+];
+function extractFocus(text:string){
+ const terms:string[]=[];
+ for(const [word] of directions)if(text.includes(word)&&!terms.some(t=>t.includes(word)))terms.push(word);
+ return terms.slice(0,3).join(' ')
+}
+function translateFocus(focus:string){
+ return [...new Set(focus.split(/[\s,，、]+/).filter(Boolean).map(w=>directions.find(([zh])=>zh===w)?.[1]||w))].join(' ')
+}
+const citationKey=(x:Material)=>x.url||x.event||JSON.stringify(x.at)||x.title;
+const sameMaterial=(x:Material,y:Material)=>citationKey(x)===citationKey(y);
+const lengthKey='atlas:generation-seconds';
+function estimateTime(){
+ const last=Number(localStorage.getItem(lengthKey));
+ return last>=8&&last<=360?last:85
+}
+
 function Compose({topic,prior,finish,trace,projectId}:{topic:string;prior?:Sheet;finish:(s:string)=>void}&Pick<Props,'trace'|'projectId'>){
  const [has,ready]=useState(false),[notes,type]=useState(''),[usePrior,include]=useState(!!prior);
  const [web,show]=useState<Material[]>([]),[busy,run]=useState(false),[error,say]=useState(''),[hint,tell]=useState(''),[loading,wait]=useState(false);
@@ -169,23 +225,63 @@ function Compose({topic,prior,finish,trace,projectId}:{topic:string;prior?:Sheet
  const [term,keyword]=useState(topic),[auto,retrieve]=useState(false),[cn,region]=useState(false);
  const [preview,review]=useState<{draft:Sheet;body:any}>();
  const state=useRef(true);
- useEffect(()=>{state.current=true;return()=>{state.current=false}},[]);
- const selected=(item:Material)=><input aria-label={'采用 '+item.title} type="checkbox" checked={picked.includes(item)} onChange={e=>toggle(e.target.checked?[...picked,item]:picked.filter(x=>x!==item))}/>;
+ const job=useRef<{id:string;start:number;estimate:number;stopped:boolean}|undefined>(undefined);
+ const [info,update]=useState<GenerationUpdate>();
+ const [custom,customize]=useState<string>();
+ const focus=custom??extractFocus(notes);
+ const [next,setNext]=useState<{page:number;cursor:string|null}>();
+ const chem=chemistry.find(c=>norm(c.name)===norm(identity(term)));
+ const english=chem?.english||({纯碱:'Sodium carbonate',烧碱:'Sodium hydroxide',纯苯:'Benzene',钛白粉:'Titanium dioxide',二氧化钛:'Titanium dioxide',裂解汽油:'Pyrolysis gasoline',重整油:'Reformate',炼厂气:'Refinery gas',裂解C9:'Pyrolysis C9',微量元素肥料:'Micronutrient fertilizer'} as Record<string,string>)[term]||
+    (term===topic?prior?.aliases.find(x=>/^[a-z -]{5,}$/i.test(x)):undefined);
+ const translation=translateFocus(focus);
+ const signature=JSON.stringify([term,english,focus,cn]);
+ const cache=useRef<{key:string;time:number;items:Material[]} | undefined>(undefined);
+ const current=useRef(signature);current.current=signature;
+ useEffect(()=>{show([]);tell('');setNext(undefined);cache.current=undefined},[signature]);
+ function stop(){
+  const task=job.current;
+  if(task){
+   task.stopped=true;update({...info!,phase:'stopping'});
+   void model('cancel',{id:task.id}).catch(()=>{});
+  }
+ }
+ useEffect(()=>{
+  state.current=true;
+  const cleanup=machine?.onModelProgress?.(v=>{
+   if(v.id===job.current?.id&&!job.current?.stopped)update(v)
+  });
+  return()=>{state.current=false;cleanup?.();stop()}
+ },[]);
+ const selected=(item:Material)=><input aria-label={'采用 '+item.title} type="checkbox" disabled={busy} checked={picked.some(m=>sameMaterial(m,item))} onChange={e=>toggle(e.target.checked?[...picked,item]:picked.filter(x=>!sameMaterial(item,x)))}/>;
  const join=(list:Material[])=>[notes.trim(),...list.map(m=>m.title+'\n'+m.text)].filter(Boolean).join('\n\n');
  const material=join(picked);
- async function online(forGeneration=false){
+ async function online(forGeneration=false,append=false){
+  const saved=cache.current;
+  if(forGeneration&&saved?.key===signature&&saved.items.length&&Date.now()-saved.time<600000)return saved.items;
   wait(true);tell('');
+  const page=append&&next?next.page:1;
   try{
-   const chem=chemistry.find(c=>norm(c.name)===norm(identity(term)));
-   const english=chem?.english||({纯碱:'Sodium carbonate',烧碱:'Sodium hydroxide',纯苯:'Benzene'} as Record<string,string>)[term]||
-     (term===topic?prior?.aliases.find(x=>/^[a-z -]{5,}$/i.test(x)):undefined);
-   const {items,errors}=await model('online',{term,english,domestic:cn});
-   if(!state.current)return [];
-   show(items);tell([...errors,...(!items.length?['未获得在线摘要，可使用本机资料或更换检索词。']:[])].join(' · '));
-   toggle(prev=>prev.filter(x=>!x.url||pinned.includes(x as typeof pinned[number])||forGeneration));
-   return items as Material[]
+   const {items,errors,more,nextCursor}=await model('online',{term,english,domestic:cn,focus,translation,page,cursor:append?next?.cursor:'*'});
+   if(!state.current||current.current!==signature||job.current?.stopped)return [];
+   const unique:Material[]=append?[...web]:[];
+   const resultArea=document.querySelector<HTMLElement>('dialog[open] .pn-web .pn-docs');
+   const position=append?resultArea?.scrollHeight||0:0;
+   const title=(item:Material)=>norm(item.title.replace(/^.*? · (\d{4} )?/,''));
+   const seen=new Set(unique.map(title));
+   const seenUrl=new Set(unique.map(x=>x.url));
+   for(const item of items as Material[]){
+    if(seenUrl.has(item.url)||seen.has(title(item)))continue;
+    seen.add(title(item));seenUrl.add(item.url);unique.push(item)
+   }
+   show(unique);
+   if(!forGeneration&&resultArea)requestAnimationFrame(()=>{resultArea.scrollTop=position});
+   setNext(more&&page<100?{page:page+1,cursor:nextCursor}:undefined);
+   cache.current={key:signature,time:Date.now(),items:unique};
+   tell([unique.length?'已找到 '+unique.length+' 条在线资料':'未获得在线摘要，可使用本机资料或更换检索词。',errors.length?'暂未连接 '+errors.join('、'):''].filter(Boolean).join('　·　'));
+   return unique
   }catch(e){tell(reason(e));return [] as Material[]}finally{wait(false)}
  }
+
  async function save(body:any){
   const out=await api('maps',body);
   window.dispatchEvent(new Event(changed));finish(out.topic)
@@ -196,20 +292,24 @@ function Compose({topic,prior,finish,trace,projectId}:{topic:string;prior?:Sheet
   try{await save(preview.body)}catch(e){say(reason(e))}finally{run(false)}
  }
  async function generate(){
-  run(true);say('');machine?.libraryBusy?.(true);
+  if(job.current||busy)return;
+  const task=job.current={id:crypto.randomUUID(),start:Date.now(),estimate:estimateTime(),stopped:false};
+  const step=(phase:string)=>update({id:task.id,phase,chars:0});
+  run(true);say('');step(auto?'search':'prepare');machine?.libraryBusy?.(true);
+  requestAnimationFrame(()=>document.querySelector('.pn-progress')?.scrollIntoView({block:'nearest'}));
   try{
    const extra=auto?await online(true):[];
-   if(!state.current)return;
+   if(!state.current||task.stopped)throw Error('已停止生成，要求和选材均保留。');
    const selected=[...picked];
    if(auto){
-    const official=[...pinned,...extra].filter(i=>!i.linkOnly&&i.url&&!i.url.includes('wikipedia.org/'));
+    const official=(focus?[...extra,...pinned]:[...pinned,...extra]).filter(i=>!i.linkOnly&&!i.alternative&&i.url&&!i.url.includes('wikipedia.org/'));
     const seen=new Set(selected.map(i=>i.url));
     let count=0;
     for(const item of official){
      if(count>=4||seen.has(item.url)||join([...selected,item]).length>12000)continue;
      // Prefer exact chemical matches, not incidental terms in broad academic abstracts.
      const c=chemistry.find(x=>norm(x.name)===norm(identity(term)));
-     const words=[term,c?.english,c?.cas,...(term===topic?prior?.aliases||[]:[])].filter(x=>x&&x.length>2);
+     const words=[term,english,c?.english,c?.cas,...(term===topic?prior?.aliases||[]:[])].filter(x=>x&&x.length>2);
      if(!pinned.includes(item as typeof pinned[number])&&!item.title.startsWith('PubChem')&&
       ![term,...words].some(x=>x&&norm(item.title+' '+item.text).includes(norm(x))))continue;
      seen.add(item.url);selected.push(item);count++
@@ -218,7 +318,11 @@ function Compose({topic,prior,finish,trace,projectId}:{topic:string;prior?:Sheet
     if(!selected.some(s=>s.url))throw Error('没有匹配的公开资料。请换词、手动勾选，或取消生成前检索后再试。本次未调用模型。')
    }
    const previous=usePrior&&prior?{summary:prior.summary,sections:prior.sections,up:prior.up,down:prior.down}:undefined;
-   const {data,model:name}=await model('generate',{topic,material:join(selected),previous});
+   step('waiting');
+   const {data,model:name,repaired}=await model('generate',{id:task.id,topic,material:join(selected),previous});
+   if(!state.current||task.stopped)throw Error('已停止生成，要求和选材均保留。');
+   step(prior?'preview':'save');
+   if(!repaired)try{localStorage.setItem(lengthKey,String(Math.ceil((Date.now()-task.start)/1000)))}catch{/* optional timing only */}
    const sources:string[]=[];
    const refs=[...selected.map(({text,...item})=>({...item,title:item.title.replace(/[<>`\n\r\t]/g,' ').replace(/\[\[|!\[|\]\(/g,' ').trim().slice(0,172)})),...(usePrior?prior?.references||[]:[])];
    const references=refs.filter((r,i)=>r.title&&refs.findIndex(x=>x.title===r.title)===i).slice(0,25);
@@ -229,7 +333,7 @@ function Compose({topic,prior,finish,trace,projectId}:{topic:string;prior?:Sheet
     const {map}=await api('maps/preview',body);
     review({draft:map,body})
    }else await save(body)
-  }catch(e){say(reason(e))}finally{run(false);machine?.libraryBusy?.(false)}
+  }catch(e){say(reason(e))}finally{job.current=undefined;update(undefined);run(false);machine?.libraryBusy?.(false)}
  }
  if(preview)return <div className="pn-scroll"><div className="pn-compose pn-preview">
   <div className="lib-row pn-decision"><strong>修订预览 · {topic}</strong><span className="lib-grow"/>
@@ -243,31 +347,61 @@ function Compose({topic,prior,finish,trace,projectId}:{topic:string;prior?:Sheet
   {preview.draft.sections.map((s,i)=><section key={i}><h3>{s.title}</h3><p>{s.body}</p></section>)}
   {preview.draft.references?.map((r,i)=><p key={i}>{cite(r,trace)}</p>)}
  </div></div>;
- return <div className="pn-scroll"><div className="pn-compose">
+ return <div className="pn-scroll"><div className="pn-compose" aria-busy={busy}>
   <span className="pn-eyebrow">专题编写</span><h2>{prior?'修订':'生成'}《{topic}产业链》</h2>
   <p>{prior?'先预览修订，满意后保存。可在图文版本中恢复旧版。':'生成后自动存入本机的「我的专题」，关闭后可直接重开。'}</p>
-  {prior&&<label><input type="checkbox" checked={usePrior} onChange={e=>include(e.target.checked)}/> 加入现有图文，保留原版本</label>}
-  <textarea value={notes} onChange={e=>type(e.target.value)} maxLength={4300} rows={3} placeholder="例如，关注华东市场，沿原料和配方追到胶带厂。也可粘贴公开资料摘录。"/>
+  {prior&&<label><input type="checkbox" checked={usePrior} disabled={busy} onChange={e=>include(e.target.checked)}/> 加入现有图文，保留原版本</label>}
+  <textarea value={notes} disabled={busy||loading} onChange={e=>type(e.target.value)} maxLength={4300} rows={3} placeholder="例如，关注华东市场，沿原料和配方追到胶带厂。也可粘贴公开资料摘录。"/>
   <details><summary>选择原书段落和 SAG 事件</summary><SourceList query={topic} trace={trace} projectId={projectId} choose={selected}/></details>
   <details open className="pn-web"><summary>查找公开资料</summary>
-    <p>内置国内行业文件可离线查阅。可手动勾选，也可在生成前自动检索。联网只发送检索词及对应英文名。</p>
-    <div className="lib-row"><input className="lib-grow" aria-label="公开资料关键词" value={term} maxLength={96} disabled={busy||loading} onChange={e=>keyword(e.target.value)}/><button className="lib-btn" onClick={()=>online()} disabled={loading||busy||!term.trim()}><Globe2 size={15}/>{loading?'正在查找…':'联网查找'}</button></div>
+    <p>从要求中提取方向词，可直接修改。检索只发下方关键词和对应译名。</p>
+    <div className="lib-row"><input className="lib-grow" aria-label="公开资料关键词" value={term} maxLength={96} disabled={busy||loading} onChange={e=>keyword(e.target.value)}/>
+    <input aria-label="检索方向" placeholder="检索方向，如 涂料 裂解" maxLength={64} value={focus} disabled={busy||loading} onChange={e=>customize(e.target.value)}/>
+    {custom!==undefined&&<button className="lib-action" disabled={busy||loading} onClick={()=>customize(undefined)}>恢复自动</button>}
+    <button className="lib-btn" onClick={()=>online()} disabled={loading||busy||!term.trim()}><Globe2 size={15}/>{loading?'正在查找…':'联网查找'}</button></div>
+    {!cn&&<small>国际检索　{english||term} {translation}</small>}
     <div className="pn-choices"><label><input type="checkbox" checked={auto} disabled={busy} onChange={e=>retrieve(e.target.checked)}/> 生成前检索并采用最多 4 条匹配资料</label>
      <label><input type="checkbox" checked={cn} disabled={busy||loading} onChange={e=>{region(e.target.checked);show([]);tell('');toggle(a=>a.filter(x=>!x.url||pinned.some(p=>p.url===x.url)))}}/> 仅用国内来源</label>
     </div>
-    <small>免密钥检索 · 巨潮资讯公告正文与页码{!cn&&' · PubChem · OpenAlex · Crossref · Europe PMC · 维基百科'}。仅有标题的公告只供查阅，百科需手动勾选。</small>
+    <small>免密钥 · 国内行业文件与巨潮资讯公告{!cn&&' · PubChem · OSTI · OpenAIRE · DataCite · OpenAlex · Crossref · Europe PMC · 中英文维基百科'}。仅有标题的公告只供查阅，百科需手动勾选。</small>
     {hint&&<small role="status">{hint}</small>}
-    <div className="pn-docs">{[...pinned,...web].map((m,i)=><div key={i}>{!m.linkOnly&&selected(m)}<div><a target="_blank" rel="noreferrer" href={m.url}>{m.title} ↗</a><p>{m.text}</p></div></div>)}</div>
+    <div className="pn-docs">{[...pinned,...web].map((m,i)=><div key={i}>{!m.linkOnly&&selected(m)}<div><a target="_blank" rel="noreferrer" href={m.url}>{m.alternative?'替代研究 · ':''}{m.title} ↗</a><p>{m.text}</p></div></div>)}</div>
+    {next&&<button className="lib-btn pn-more" disabled={loading||busy} onClick={()=>online(false,true)}>加载更多资料 · 第 {next.page} 页</button>}
+    {picked.filter(m=>m.url&&![...pinned,...web].some(x=>sameMaterial(m,x))).map(m=><label className="lib-row" key={m.url}>{selected(m)} 之前已选 · {m.title}</label>)}
   </details>
-  <ModelSettings ready={ready}/>
+  <fieldset disabled={busy}><ModelSettings ready={ready}/></fieldset>
   <div className="pn-generate"><div><small>调用 APIHub 时会发送品名、要求、已选资料及勾选的旧版图文{picked.length?'（已选 '+picked.length+' 条）':''}。</small>
-  <small>{has?'AI 可能出错，请对照原文核实。':'填入密钥并保存设置后即可生成。'}</small></div>
-  <button className="lib-btn hot" disabled={busy||loading||!has||topic.length>48||material.length>12000} onClick={generate}><Sparkles size={16}/>{busy?'正在编写，请稍候…':'生成链图与 Wiki'}</button></div>
-  {busy&&<progress/>}
+  <small>{has?'AI 结果请核对。图文格式异常时最多自动补写一次，可能产生额外费用。':'填入密钥并保存设置后即可生成。'}</small></div>
+  <button className="lib-btn hot" disabled={busy||loading||!has||topic.length>48||material.length>12000} onClick={generate}><Sparkles size={16}/>{busy?'生成中…':'生成链图与 Wiki'}</button></div>
+  {busy&&info&&job.current&&<GenerationProgress info={info} started={job.current.start} estimate={job.current.estimate} stop={stop}/>}
   {(error||topic.length>48||material.length>12000)&&<p role="alert">{error||(topic.length>48?'请在顶部改用简短品名。':'选中的资料过长，请减少摘录。')}</p>}
  </div></div>
 }
 function Picture({sheet,maps,go,focus,search,trace,projectId,jump,resolve}:{jump?:(s:string)=>void;resolve?:(s:string)=>string;sheet:Sheet;maps:Sheet[];go:Go;focus?:string;search:Props['search'];trace:Props['trace'];projectId?:string}){
+ const stage=useRef<HTMLDivElement>(null);
+ const [full,expand]=useState(false);
+ async function present(){
+  const node=stage.current;
+  if(!node)return;
+  if(full){
+   if(document.fullscreenElement===node)await document.exitFullscreen().catch(()=>{});
+   expand(false);return
+  }
+  expand(true);
+  try{await node.requestFullscreen()}catch{/* The dialog also supports a maximized window. */}
+ }
+ useEffect(()=>{
+  if(!full)return;
+  const end=()=>{if(!document.fullscreenElement)expand(false)};
+  const escape=(e:KeyboardEvent)=>{
+   if(e.key==='Escape'&&stage.current?.closest('dialog')===Array.from(document.querySelectorAll('dialog[open]')).at(-1)){
+    e.preventDefault();e.stopPropagation();void present()
+   }
+  };
+  document.addEventListener('fullscreenchange',end);
+  document.addEventListener('keydown',escape,true);
+  return()=>{document.removeEventListener('fullscreenchange',end);document.removeEventListener('keydown',escape,true)}
+ },[full]);
  const g=useMemo(()=>layout(sheet),[sheet]);
  const [explaining,explain]=useState(false);
  const [selected,select]=useState(()=>g.nodes.find(n=>n.label===focus)?.id??-1);
@@ -299,7 +433,7 @@ function Picture({sheet,maps,go,focus,search,trace,projectId,jump,resolve}:{jump
   el.scrollTop=Math.round(current.y*scale-el.clientHeight/2);
   el.scrollLeft=Math.round(current.x*scale-el.clientWidth/2)
  },[scale,bounds]);
- return <>
+ return <div ref={stage} className={"pn-root pn-stage"+(full?" pn-full":"")}>
  <div className="pn-tools">
   <span>{sheet.family}</span><b>{sheet.topic}</b><span className="lib-grow">{sheet.subtitle}</span>
   <button title="缩小" aria-label="缩小" onClick={()=>zoom(Math.max(.22,scale/1.17))}><Minus size={15}/></button>
@@ -307,6 +441,7 @@ function Picture({sheet,maps,go,focus,search,trace,projectId,jump,resolve}:{jump
   <button title="放大" aria-label="放大" onClick={()=>zoom(Math.min(3,scale*1.17))}><Plus size={15}/></button>
   <button aria-pressed={mode==='fit'} onClick={()=>zoom('fit')}><Scan size={15}/>全图</button>
   <button aria-pressed={mode==='wide'} onClick={()=>zoom('wide')}>适宽</button>
+  <button aria-pressed={full} onClick={present}>{full?<><Minimize2 size={15}/>退出全屏</>:<><Maximize2 size={15}/>全屏</>}</button>
  </div>
  <div className="lib-canvas pn-canvas" ref={canvas}
   onPointerDown={e=>{if(e.button!==0)return;const el=e.currentTarget;drag.current={x:e.clientX,y:e.clientY,left:el.scrollLeft,top:el.scrollTop,moved:false}}}
@@ -332,7 +467,7 @@ function Picture({sheet,maps,go,focus,search,trace,projectId,jump,resolve}:{jump
   {selected>=0&&<button className="lib-btn" onClick={()=>explain(!explaining)}>{explaining?'收起解读':'节点解读'}</button>}
   <SagButtons term={term} projectId={projectId}/><button className="lib-btn" onClick={()=>search(term)}><FileSearch size={16}/>查原书</button>
   {jump?<button className="lib-btn hot" onClick={()=>jump(name)}>打开此节点</button>:current.id!==0&&<button className="lib-btn hot" onClick={()=>go(other?.topic||name,other?'chart':linked?'auto':'compose')}>{other?'进入'+other.topic+'专题':linked?'查看该品种':'为此节点生成专题'}</button>}
- </div></>
+ </div></div>
 }
 function Versions({d,finish}:{d:Sheet;finish:Go}){
  const [rows,set]=useState<Sheet[]>(),[error,say]=useState('');
@@ -341,7 +476,7 @@ function Versions({d,finish}:{d:Sheet;finish:Go}){
   try{await api('maps/restore',{topic:d.topic,revision});window.dispatchEvent(new Event(changed));finish(d.topic)}catch(e){say(reason(e))}
  }
  const original=findMap(d.topic)||centered(atlasMatch(d.topic));
- return <div className="pn-scroll"><div className="pn-compose"><h2>{d.topic} · 图文版本</h2>
+ return <div className="pn-scroll"><div className="pn-compose" ><h2>{d.topic} · 图文版本</h2>
  {rows&&[...rows,...original?[original]:[]].map((s,i)=><div key={i} className="pn-version"><div className="lib-row"><strong>{s.created?new Date(s.created).toLocaleString()+' · '+s.model:'内置版'}</strong>
  <span className="lib-grow"/>{d.revision===s.revision?<span>当前阅读</span>:<button className="lib-btn" onClick={()=>restore(s.revision)}>使用本版</button>}</div><p>{s.summary}</p></div>)}
  {error&&<p role="alert">{error}</p>}</div></div>
@@ -352,6 +487,19 @@ export function Panorama({initial,nodeKey,search,trace,projectId}:Props){
  const [error,say]=useState(''),[term,open]=useState(lookupName(initial)),[input,type]=useState(lookupName(initial));
  const [view,tab]=useState<Page>('auto'),[back,remember]=useState<{q:string;page:Page;key?:string}[]>([]);
  const [lastVersion,version]=useState(0);
+ const [moving,move]=useState(false);
+ async function transfer(action:'save'|'load'){
+  if(!machine?.transferMaps)return;
+  move(true);
+  try{
+   const r=await machine.transferMaps(action);if(!r)return;
+   if(action==='save')window.alert('已导出 '+r.topics+' 个专题、'+r.versions+' 个版本，含产业链图和 Wiki。\n'+r.filePath+'\n原书和 SAG 项目需单独迁移。');
+   else{
+    version(v=>v+1);
+    window.alert('已导入 '+r.added+' 个新专题，新增 '+r.versions+' 个版本。'+(r.conflicts?'同名专题保留本机当前版，导入版可在图文版本中切换。':'重复版本已跳过。'))
+   }
+  }catch(e){say(reason(e))}finally{move(false)}
+ }
  const [placeIndex,pick]=useState(0);
  const info=useMemo(()=>atlasMatch(term,key,maps),[maps,term,key]);
  const direct=findMap(term,maps);
@@ -413,7 +561,10 @@ export function Panorama({initial,nodeKey,search,trace,projectId}:Props){
    {sheet&&<><button className="lib-btn" aria-label="图文版本" title="图文版本" onClick={()=>tab('history')}><History size={16}/></button>
     {reading?.references?.some(c=>!!c.asset)&&<button className="lib-btn" onClick={()=>{tab('wiki');requestAnimationFrame(()=>document.querySelector('.pn-original')?.scrollIntoView({block:'center'}))}}>原书图</button>}<button className="lib-btn" onClick={output} title="导出本专题"><Download size={15}/>导出</button></>}
   </div>
-  <nav className="pn-shortcuts"><Library size={15}/>{['丙烯','甲醇','乙烯','纯苯','纯碱','胶黏剂','有机硅','萤石','锂盐','光伏组件','金属切削液','表面活性剂'].map(q=><button key={q} aria-current={sheet?.topic===q} onClick={()=>go(q)}>{q}</button>)}</nav>
+  <nav className="pn-shortcuts">{machine?.transferMaps&&<div className="pn-transfer">
+   <button title="备份全部自建产业链图、Wiki 与历史版本" disabled={moving} onClick={()=>transfer('save')}>导出全部图文</button>
+   <button title="合并其他电脑的图文文件，保留本机当前版本" disabled={moving} onClick={()=>transfer('load')}>导入图文</button>
+  </div>}<Library size={15}/>{['丙烯','甲醇','乙烯','纯苯','纯碱','胶黏剂','有机硅','萤石','锂盐','光伏组件','金属切削液','表面活性剂'].map(q=><button key={q} aria-current={sheet?.topic===q} onClick={()=>go(q)}>{q}</button>)}</nav>
   {sheet&&page!=='compose'&&page!=='history'&&(key||!direct)&&<div className="pn-in pn-locate">
    <strong>{page==='local'&&loc?traceLabel(loc):direct?'专题':focus?.contextual?'工艺与应用':focus?'品种与用途':'分支定位'}</strong>
    {context&&loc?<><span title={context.names.join(' / ')}>{context.names.slice(-3).join(' › ')}</span>

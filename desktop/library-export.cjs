@@ -38,6 +38,7 @@ async function exportLibrary(parent,profile,kind,id,api,node){
   }
  }
  if(kind==='all'){
+  await save('我的产业链与Wiki.json',await api('/maps/backup'));
   index.directory=[];
   let offset=0;
   await f.mkdir(path.join(target,'产业链','按节点'));

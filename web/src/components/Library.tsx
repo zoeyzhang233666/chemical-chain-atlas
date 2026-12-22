@@ -42,8 +42,13 @@ export function Entry({term,nodeKey,projectId,trace,chain=false,children}:{term?
 function Modal({children,close,heading}:{children:ReactNode;close:()=>void;heading:string}){
  const dialog=useRef<HTMLDialogElement>(null);
  useLayoutEffect(()=>{const d=dialog.current!;d.showModal();return()=>d.close()},[]);
- return <dialog ref={dialog} className={`lib-shell lib-dialog ${heading.includes("Wiki")?"is-map":""}`} onCancel={e=>{e.preventDefault();close()}} onKeyDown={e=>e.stopPropagation()}>
-  <div className="lib-dialogtop"><span className="lib-kicker">CHEMCLOUD</span><strong>{heading}</strong><button aria-label="关闭" className="lib-btn" onClick={close}><X size={16}/> 关闭</button></div>
+ function dismiss(){
+  const current=dialog.current;
+  if(current?.querySelector('.pn-compose[aria-busy=true]')&&!window.confirm('图文仍在生成。停止并关闭会放弃本次编写，确定关闭吗？'))return;
+  close()
+ }
+ return <dialog ref={dialog} className={`lib-shell lib-dialog ${heading.includes("Wiki")?"is-map":""}`} onCancel={e=>{e.preventDefault();dismiss()}} onKeyDown={e=>e.stopPropagation()}>
+  <div className="lib-dialogtop"><span className="lib-kicker">CHEMCLOUD</span><strong>{heading}</strong><button aria-label="关闭" className="lib-btn" onClick={dismiss}><X size={16}/> 关闭</button></div>
   {children}</dialog>
 }
 function Related({term,kind,projectId}:{term:string;kind:'event'|'entity';projectId?:string}){
@@ -89,7 +94,7 @@ function Related({term,kind,projectId}:{term:string;kind:'event'|'entity';projec
 
 export function LibraryHost(){
  const [stack,set]=useState<Panel[]>([]);
- useEffect(()=>{const fn=(e:Event)=>set(a=>[...a,(e as CustomEvent<Panel>).detail]);window.addEventListener('atlas-library',fn);return()=>window.removeEventListener('atlas-library',fn)},[]);
+ useEffect(()=>{const fn=(e:Event)=>set(a=>[...a,(e as CustomEvent<Panel>).detail]);window.addEventListener('atlas-library',fn);const reset=()=>set([]);window.addEventListener('atlas-close-library',reset);return()=>{window.removeEventListener('atlas-library',fn);window.removeEventListener('atlas-close-library',reset)}},[]);
  return <>{stack.map((x,i)=>{
  const close=()=>set(a=>a.slice(0,i));
  return <Modal key={i} close={close} heading={({sag:x.view==='sag'?'实体与事件 · '+x.term:'',trace:'知识溯源',read:'原书阅读',search:x.view==='search'&&x.chunk?'选择正确的原文':'跨书全文检索',chain:'产业链与 Wiki'})[x.view]}>

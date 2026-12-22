@@ -48,7 +48,47 @@ function trusted(event){
 const chainModel=require('./atlas-model.cjs').createModel(profile,require('electron').safeStorage);
 ipcMain.handle('atlas:model',async(event,cmd,data)=>{
  if(!trusted(event))throw Error('仅限本机应用调用');
- return chainModel(cmd,data)
+ return chainModel(cmd,data,update=>{
+  if(!event.sender.isDestroyed()&&event.sender===window?.webContents)event.sender.send('atlas:model-progress',update)
+ },async(result,model,signal)=>{
+  const r=await fetch(runtime.origin+'/api/library/maps/preview',{method:'POST',redirect:'error',signal,
+   headers:{'Content-Type':'application/json','X-SAG-Desktop-Token':runtime.token},
+   body:JSON.stringify({topic:data.topic,data:result,model})});
+  if(r.status===422)return (await r.json()).message;
+  if(!r.ok)throw Error('本地图文校验服务暂时不可用');
+  await r.body?.cancel();return ''
+ })
+});
+ipcMain.handle('atlas:transfer-maps',async(event,action)=>{
+ if(!trusted(event)||!runtime||exporting||!['save','load'].includes(action))throw Error('当前无法迁移图文');
+ exporting=true;
+ try{
+  const headers={'X-SAG-Desktop-Token':runtime.token};
+  const filters=[{name:'产业链与 Wiki',extensions:['json']}],limit=64*1024*1024;
+  const base=runtime.origin+'/api/library/maps/';
+  if(action==='save'){
+   const r=await fetch(base+'backup',{headers,redirect:'error'});
+   if(!r.ok)throw Error('读取已保存的图文失败');
+   const data=await r.json();
+   if(!data.topics.length)throw Error('暂无已保存的个人专题。内置图文已随应用安装。');
+   const body=JSON.stringify(data);
+   if(Buffer.byteLength(body)>limit)throw Error('图文超过 64 MB，请用全部资料导出功能分别迁移。');
+   const {canceled,filePath}=await dialog.showSaveDialog(window,{filters,title:'导出全部自建图文和历史版本',defaultPath:'我的产业链与Wiki-'+new Date().toISOString().slice(0,10)+'.json'});
+   if(canceled||!filePath)return;
+   const tmp=filePath+'.'+require('node:crypto').randomUUID();
+   await fs.promises.writeFile(tmp,body,{flag:'wx',mode:0o600});
+   await fs.promises.rename(tmp,filePath);
+   return {topics:data.topics.length,versions:data.topics.reduce((n,t)=>n+t.revisions.length,0),filePath}
+  }
+  const {canceled,filePaths}=await dialog.showOpenDialog(window,{title:'导入个人专题与版本',filters,properties:['openFile']});
+  if(canceled||!filePaths.length)return;
+  const stat=await fs.promises.lstat(filePaths[0]);
+  if(!stat.isFile()||stat.size>limit||!filePaths[0].toLowerCase().endsWith('.json'))throw Error('请选择 64 MB 以内的 JSON 图文文件');
+  const body=await fs.promises.readFile(filePaths[0]);
+  const r=await fetch(base+'import',{method:'POST',headers:{...headers,'Content-Type':'application/json'},body,redirect:'error'});
+  if(!r.ok)throw Error('导入失败，请检查图文文件是否完整。本机版本未改变。');
+  return r.json()
+ }finally{exporting=false}
 });
 ipcMain.handle('atlas:copy-library',(event,text)=>{
  if(!trusted(event)||typeof text!=='string'||text.length>1000000)throw Error('无法复制，请缩短所选文字');
@@ -93,8 +133,9 @@ function allowExit() {
 
 function rendererSession() {
   const isolatedSession = session.fromPartition('persist:sag-v1');
-  isolatedSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
-  isolatedSession.setPermissionCheckHandler(() => false);
+  const allowFullscreen=(contents,permission)=>permission==='fullscreen'&&contents===window?.webContents&&isAppUrl(contents.getURL());
+  isolatedSession.setPermissionRequestHandler((contents, permission, callback) => callback(allowFullscreen(contents,permission)));
+  isolatedSession.setPermissionCheckHandler(allowFullscreen);
   isolatedSession.protocol.handle(scheme, async request => {
     if (!isAppUrl(request.url)) return new Response(null, { status: 404 });
     const url = new URL(request.url);

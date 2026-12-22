@@ -1,9 +1,10 @@
 import chemistry from '../data/chain-chemicals.json' with {type:'json'};
+import refining from './refining.json' with {type:'json'};
 import standard from './panoramas.json' with {type:'json'};
 
 export type Citation={title:string;support?:string;match?:string;asset?:string;event?:string;url?:string;at?:{book:string;seq:number;lo:number;hi:number}};
 export type Sheet=Omit<typeof standard[number],'references'> & {catalog?:boolean;contextual?:boolean;typical?:boolean;created?:string;model?:string;revision?:string;references?:Citation[]};
-export const builtins:Sheet[]=standard;
+export const builtins:Sheet[]=[...standard,...refining];
 export const norm=(s:string)=>s.normalize('NFKC').trim().toLowerCase().replace(/\s+/g,'');
 // Resolve only unambiguous names or identifiers. Molecular formula alone can be an isomer group.
 const identities=new Map<string,string>();
