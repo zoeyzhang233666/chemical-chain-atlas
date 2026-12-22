@@ -1,4 +1,5 @@
-import {arrange,reaches,type Link,type Route,type Relation,type Study} from './shared-paths.js';
+import documents from './domestic.json' with {type:'json'};
+import type {Route,Relation,Study} from './shared-paths.js';
 import chemistry from '../data/chain-chemicals.json' with {type:'json'};
 import refining from './refining.json' with {type:'json'};
 import standard from './panoramas.json' with {type:'json'};
@@ -36,11 +37,33 @@ export function relatives(d:Sheet,items=builtins){
  const names=new Set([...d.up,...d.down].flat().flatMap(x=>head(x).split(/[、＋]/)).map(norm));
  return items.filter(m=>m.topic!==d.topic&&[m.topic,...m.aliases].some(a=>names.has(norm(a)))).slice(0,9)
 }
+// A reading supplement is computed independently from the saved revision.
+export function readingGuide(d:Sheet){
+ if(d.catalog||d.contextual||d.typical)return [];
+ const name=norm(identity(d.study?.focus||d.topic));
+ const matched=documents.filter(doc=>doc.terms.some(t=>norm(identity(t))===name));
+ const out:typeof matched=[];
+ for(const item of matched.sort((a,b)=>Number(b.terms.slice(0,2).includes(d.topic))-Number(a.terms.slice(0,2).includes(d.topic)))){
+  if(out.length>=4)break;
+  if(!out.some(x=>x.url===item.url)&&!d.sections.some(s=>s.body.includes(item.text)))out.push(item)
+ }
+ return out
+}
+export function readingRoutes(d:Sheet){
+ if(d.catalog||d.contextual||d.typical)return [];
+ const name=d.study?.focus||d.topic;
+ return [
+  {title:'原料与加工路线',rows:d.up.map(r=>[...r,name])},
+  {title:'产品分流与终端去向',rows:d.down.map(r=>[name,...r])}
+ ].filter(g=>g.rows.length).map(g=>({...g,rows:g.rows.map(r=>r.map(n=>n.replace(/~(.+)$/,'（$1）')))}))
+}
 export function markdown(d:Sheet,items=builtins){
  const more=relatives(d,items).map(m=>'[['+m.topic+']]').join(' · ');
  return ['# '+d.topic+'产业链',d.summary,...d.sections.flatMap(s=>['## '+s.title,s.body]),
- ...(d.study?['## 深研链段',d.study.owner+' · '+d.study.path.join(' → ')]:[]),
- ...(d.relations?.length?['## 关系解读',...d.relations.map(r=>'- '+r.from+' → '+r.to+'　'+r.description)]:[]),
+ ...readingGuide(d).flatMap((g,i)=>[...(i?[]:['## 资料对读']),g.text+'　['+g.title+']('+g.url+')']),
+ ...readingRoutes(d).flatMap(g=>['## '+g.title,g.rows.map(row=>'- '+row.join(' → ')).join('\n')]),
+ ...(d.study?['## 深研链段',d.study.owner+' · '+d.study.path.join(d.study.mode?'、':' → ')]:[]),
+ ...(d.relations?.length?['## 工艺与应用补充',...d.relations.map(r=>r.description)]:[]),
  ...(more?['## 延伸阅读',more]:[]),'## 图文说明',...d.sources,...(d.references||[]).map(x=>'- '+(x.support?x.support+'　':'')+x.title+(x.url?'  '+x.url:'')),
  ...(d.model?['由 '+d.model+' 辅助编写。请核对原始资料后再用于业务判断。']:[])].join('\n\n')+'\n'
 }
@@ -97,45 +120,18 @@ export function layout(d:Sheet){
  }
  const center=node(d.study?.focus||d.topic,0);
  const routes:Route[]=[];
- const variants=new Map<number,Set<string>>();
- const shared=!!d.model;
  for(const dir of [-1,1]){
-  const byName=new Map<string,Point[]>();
   for(const path of dir===-1?d.up:d.down){
    let p=center;
    const ids=[0],labels=[center.label];
    for(const s of dir===-1?[...path].reverse():path){
-    // Do not merge across the main product, across an explicit grade, or
-    // where reversing the processing order would introduce a cycle.
-    const k=norm(head(s));
-    const candidates=byName.get(k)||[];
-    let c:Point|undefined=shared?candidates.find(q=>!reaches(q,p)):p.children.find(q=>q.depth===p.depth+dir&&q.label===s);
-    if(!c){
-     c=node(s,p.depth+dir,p.id);
-     byName.set(k,[...candidates,c]);
-    }
-    if(!p.children.includes(c))p.children.push(c);
+    let c:Point|undefined=p.children.find(q=>q.depth===p.depth+dir&&q.label===s);
+    if(!c){c=node(s,p.depth+dir,p.id);p.children.push(c)}
     ids.push(c.id);labels.push(s);
-    if(shared){
-     let notes=variants.get(c.id);
-     if(!notes)variants.set(c.id,notes=new Set());
-     notes.add(s.split('~')[1]||'')
-    }
     p=c
    }
    routes.push(dir===-1?{ids:ids.reverse(),labels:labels.reverse()}:{ids,labels})
   }
- }
- if(shared){
-  for(const [id,notes] of variants){
-   if(notes.size<2)continue;
-   const p=nodes[id],joined=[...notes].filter(Boolean).join('、');
-   if(!p.small)p.h+=16;
-   p.small=measure(joined)<=12&&!notes.has('')?joined:'分支说明见解读';
-   p.w=Math.max(p.w,Math.ceil(measure(p.small)*12+18));
-   p.label=head(p.label)
-  }
-  return arrange(nodes,routes)
  }
  // A shared trunk represents a split or a join. Only merge common path segments.
  const rowGap=(c:Point)=>Math.abs(c.depth)===1?12:6;
@@ -193,17 +189,14 @@ export function layout(d:Sheet){
  }
  position(west,split?center.y-29-lhs/2:midline,lhs);
  position(hi,midline,length(hi));position(lo,center.y+29+length(lo)/2,length(lo));
- return {nodes,width,height,lhs,rhs,center,split,routes,links:undefined as Link[]|undefined}
+ return {nodes,width,height,lhs,rhs,center,split,routes}
 }
 export type Chart=ReturnType<typeof layout>;
 export function vector(d:Sheet,chart=layout(d),selected=-1,segment?:number[]){
  const {width,height,nodes,center,lhs,split}=chart;
  const trace=new Set<number>();
- const edges=new Set<string>();
- if(segment||chart.links&&selected>0){
-  const paths=segment?[segment]:chart.routes.filter(row=>row.ids.includes(selected)).map(row=>row.ids);
-  for(const ids of paths)ids.forEach((id,i)=>{trace.add(id);if(i)edges.add(ids[i-1]+':'+id)})
- }else if(selected>0&&nodes[selected]){
+ if(segment)segment.forEach(id=>trace.add(id));
+ else if(selected>0&&nodes[selected]){
   function collect(p:Point){trace.add(p.id);p.children.forEach(collect)}
   collect(nodes[selected]);
   for(const other of nodes.filter(n=>head(n.label)===head(nodes[selected].label))){
@@ -216,21 +209,18 @@ export function vector(d:Sheet,chart=layout(d),selected=-1,segment?:number[]){
  const text=(x:number,y:number,t:string,size:number,color:string,bold=450,align='start')=>`<text x="${x}" y="${y}" text-anchor="${align}" font-size="${size}" font-weight="${bold}" fill="${color}">${esc(t)}</text>`;
  let svg=`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}" font-family="${font}" role="img"><title>${esc(d.topic)}产业链</title><rect width="100%" height="100%" fill="#fff"/>`;
  const rule=(x1:number,y1:number,x2:number,y2:number,stroke='#dfe6ea')=>`<path d="M${x1},${y1} L${x2},${y2}" stroke="${stroke}" fill="none"/>`;
- if(chart.links){
-  svg+=rule(24,47,width-24,47)+text(24,30,'上游 · 原料与加工',15,'#ac5329',650)+text(width/2,30,measure(d.topic)>15?'产业链全图':d.topic+'产业链',17,'#16374d',670,'middle')+text(width-24,30,'下游 · 产品与终端',15,'#09786d',650,'end')
- }else if(compact){
+ if(compact){
   svg+=rule(24,47,width-24,47)+text(18,30,lhs?'上游来源':'起点',14,'#ac5329',650)+text(center.x,30,'品种路径',15,'#203c54',650,'middle')+text(width-18,30,d.down.length?'下游与应用':'终点',14,'#09786d',650,'end')
  }else if(d.contextual){
   svg+=rule(24,47,width-24,47)+text(18,30,d.up.length?'相关来源与用料':'',14,'#ac5329',650)+text(center.x,30,'工艺与应用',15,'#203c54',650,'middle')+text(width-18,30,d.down.length?'相关品种与去向':'',14,'#09786d',650,'end')
  }else if(d.catalog){
   svg+=rule(24,47,width-24,47)+text(20,30,lhs?'上级与来源目录':'目录起点',14,'#ac5329',650)+text(center.x,30,'当前分类',15,'#203c54',650,'middle')+text(width-20,30,'收录分项与场景',14,'#09786d',650,'end')
  }else svg+=rule(24,47,width-24,47)+text(25,30,split?'上游　/　原料与制备':'上游 · 来源与制备',14,'#ac5329',650)+text(center.x,30,measure(d.topic)>7?'核心品种':d.topic+'产业链',16,'#203c54',650,'middle')+text(center.x+Math.max(105,Math.min(measure(d.topic),7)*9+66),30,'下游 · 衍生品、加工与终端用途',14,'#09786d',650);
- if(!chart.links&&!compact&&!d.catalog&&width-center.x-center.w/2>482)svg+=text(width-24,30,d.model?'AI 辅助编写':'CHEMCLOUD   /   '+d.family,12,'#698096',600,'end');
+ if(!compact&&!d.catalog&&width-center.x-center.w/2>482)svg+=text(width-24,30,d.model?'AI 辅助编写':'CHEMCLOUD   /   '+d.family,12,'#698096',600,'end');
  if(split)svg+=text(24,center.y+6,'衍生品与应用　←',14,'#09786d',650)+rule(167,center.y+1,center.x-center.w/2-22,center.y+1);
  const leftRoom=(split?Math.min(...nodes.filter(p=>p.depth<0).map(p=>p.x-p.w/2)):center.x-center.w/2)-46;
  const top=center.y-lhs/2;
  const aside=(y:number,limit:number,title:string,body:string,sz:number)=>{
-  if(chart.links)return;
   const prose=lines(body,Math.floor((leftRoom-8)/15));
   if(leftRoom<215||prose.length*24+sz+38>limit)return;
   svg+=text(26,y+sz,title,sz,'#18354a',650);
@@ -240,41 +230,7 @@ export function vector(d:Sheet,chart=layout(d),selected=-1,segment?:number[]){
  if(!d.catalog&&!split&&top>185&&measure(d.topic)*26+84<leftRoom)aside(73,top-78,d.topic+'产业链',d.summary,26);
  const bottom=center.y+lhs/2;
  if(!split&&height-bottom>190&&d.sections.length&&measure(d.sections[0].title)*18<=leftRoom)aside(bottom+55,height-bottom-70,d.sections[0].title,d.sections[0].body,18);
- if(chart.links){
-  // Fill only verified free space to the left. Long lines that bypass
-  // intermediate ranks count as occupied space, just like product boxes.
-  const room=Math.min(840,center.x-center.w/2-90);
-  const bound=room+55;
-  const westY=nodes.filter(n=>n.x-n.w/2<bound).flatMap(n=>[n.y-n.h/2,n.y+n.h/2]);
-  for(const link of chart.links)for(const p of link.points)if(p.x<=bound)westY.push(p.y);
-  const inset=(y:number,end:number,title:string,body:string)=>{
-   if(!body||room<365||measure(title)*21>room-50)return;
-   const copy=lines(body,Math.floor((room-65)/16));
-   if(copy.length*25+70>end-y||copy.some(t=>measure(t)*16>room-40))return;
-   svg+=`<rect x="24" y="${y}" width="${room}" height="${copy.length*25+66}" rx="10" fill="#f5f8fa"/>`;
-   svg+=text(45,y+32,title,19,'#18354a',650);
-   copy.forEach((s,i)=>{svg+=text(45,y+62+i*25,s,16,'#455e72')});
-  };
-  inset(74,Math.min(...westY)-25,d.topic+'产业链',d.summary);
-  if(d.sections[0])inset(Math.max(...westY)+30,height-15,d.sections[0].title,d.sections[0].body)
- }
- if(chart.links){
-  const active=(link:Link)=>edges.has(link.from+':'+link.to);
-  for(const edge of [...chart.links].sort((a,b)=>Number(active(a))-Number(active(b)))){
-   const {from,to,points}=edge;
-   const color=active(edge)?'#df591c':trace.size?'#dfe6e9':nodes[from].depth<0?'#be8156':'#638a94';
-   const description=d.relations?.find(r=>r.from===head(nodes[from].label)&&r.to===head(nodes[to].label))?.description;
-   const end=points.at(-1)!;
-   let command=points[0].x+','+points[0].y;
-   for(let i=1;i<points.length-1;i++){
-    const p=points[i],a=points[i-1],b=points[i+1];
-    const r=Math.min(5,(Math.abs(a.x-p.x)+Math.abs(a.y-p.y))/2,(Math.abs(b.x-p.x)+Math.abs(b.y-p.y))/2);
-    command+=' L'+(p.x+r*Math.sign(a.x-p.x))+','+(p.y+r*Math.sign(a.y-p.y))+' Q'+p.x+','+p.y+' '+(p.x+r*Math.sign(b.x-p.x))+','+(p.y+r*Math.sign(b.y-p.y))
-   }
-   command+=' H'+(end.x-5);
-   svg+=`<path fill="none" stroke="${color}" stroke-linejoin="round" stroke-width="${active(edge)?2.5:1.45}" d="M${command}">${description?'<title>'+esc(description)+'</title>':''}</path><path fill="${color}" transform="translate(${end.x} ${end.y})" d="M0,0l-7,-3.7v7.4z"/>`
-  }
- }else for(const c of nodes.slice(1).sort((a,b)=>+trace.has(a.id)-+trace.has(b.id))){
+ for(const c of nodes.slice(1).sort((a,b)=>+trace.has(a.id)-+trace.has(b.id))){
   const parent=nodes[c.parent];
   const reverse=c.depth>0&&c.x<center.x;
   const polarity=reverse?-1:1;

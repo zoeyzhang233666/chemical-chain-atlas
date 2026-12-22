@@ -115,18 +115,17 @@ async function smoke(contents, origin, profile, mode) {
   ), 'Top navigation did not open the MCP configuration');
   const mcpPage = await evaluate(() => {
     const main = document.querySelector('main');
-    const reference = [...main.querySelectorAll('details')].find(el =>
-      /^(工具与参数|Tools and parameters)$/.test(el.querySelector('summary')?.textContent.trim()));
+    const cards = [...main.querySelectorAll('article code')].map(el=>el.textContent);
     return {
-      instructions: [...main.querySelectorAll('p')].map(el => el.textContent.trim()),
+      instructions: [...main.querySelectorAll('header p')].map(el => el.textContent.trim()),
       copyButton: [...main.querySelectorAll('button')].some(el => /^(复制配置|Copy config)$/.test(el.textContent.trim())),
-      referenceCollapsed: reference?.open === false
+      cards
     };
   });
   assert.equal(mcpPage.instructions.length, 1, 'Setup should have one instruction');
   assert.match(mcpPage.instructions[0], /ChemClaw/);
   assert.doesNotMatch(mcpPage.instructions[0], /WorkBuddy/);
-  assert.ok(mcpPage.copyButton && mcpPage.referenceCollapsed, 'The copy action should be visible and tool details collapsed');
+  assert.ok(mcpPage.copyButton && ['sag_get_chain','sag_trace_source','sag_search_books'].every(n=>mcpPage.cards.includes(n)), 'The copy action and tool cards should be visible');
   assert.ok(await evaluate(() => {
     const sidebar = [...document.querySelectorAll('.chem-sidebar button[aria-pressed="true"]')]
       .find(button => /^(MCP 接入|MCP connection)$/.test(button.textContent.trim()));

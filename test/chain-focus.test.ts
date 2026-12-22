@@ -73,8 +73,7 @@ it('searches without a key, permits domestic-only results and never fabricates m
  expect(read.mock.calls.every(([url])=>url.startsWith('https://static.cninfo.com.cn/finalpage/'))).toBe(true);
  send.mockClear();
  await online({term:'纯碱',domestic:true},read);
- expect(send).toHaveBeenCalledTimes(1);
- expect(send.mock.calls[0][0]).toContain('www.cninfo.com.cn/');
+ expect(send.mock.calls.map(([u])=>new URL(u).hostname).sort()).toEqual(['sousuo.www.gov.cn','www.cninfo.com.cn']);
  expect(trustedCitation('https://europepmc.org/article/MED/12345')).toBe(true);
  expect(trustedCitation('https://europepmc.org/out?target=evil')).toBe(false);
  expect(trustedCitation('https://www.gov.cn.example.org/')).toBe(false);

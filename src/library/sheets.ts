@@ -1,5 +1,6 @@
 import {bindShelf,shelf,centered,readingList,officialNotes} from './focus.js';
 import {z} from 'zod';
+import curated from './domestic.json' with {type:'json'};
 import titles from './profession.json' with {type:'json'};
 import {atlasMatch,branchReading,entriesByKey} from './handbook.js';
 import {pool} from '../db/pool.js';
@@ -11,7 +12,7 @@ const clean=(n:number,min=1)=>z.string().trim().min(min).max(n).refine(s=>!/[<>\
 const title=clean(48).refine(s=>!/[~]/.test(s));
 const label=clean(35).refine(s=>/^.{1,20}(~[^~]{1,14})?$/.test(s)&&!/[→⇒]|^待核|^未知$|^其他$/.test(s)&&s.split('~').length<3);
 const route=z.array(label).min(1).max(8);
-const study=z.object({owner:clean(120),path:z.array(title).min(1).max(17),focus:title}).optional();
+const study=z.object({owner:clean(120),path:z.array(title).min(1).max(160),focus:title,mode:z.literal('selection').optional(),branches:z.array(z.array(title).min(1).max(9)).max(32).optional()}).optional();
 const explanation=z.object({from:title,to:title,description:clean(160,4)});
 const sheet=z.object({
  subtitle:clean(60),summary:clean(450,32),
@@ -20,6 +21,7 @@ const sheet=z.object({
  relations:z.array(explanation).max(64).optional()
 });
 const professional=new Set(builtins.flatMap(m=>m.references?.map(c=>c.url).filter(Boolean)||[]));
+for(const {url} of curated)professional.add(url);
 for(const [,url] of Object.values(titles))professional.add(url);
 export function trustedCitation(v:string){
  if(professional.has(v))return true;
@@ -62,7 +64,13 @@ export function validateMap(value:unknown){
  if(data.down.filter(r=>r.length>1).length<3||new Set(data.down.map(r=>head(r[0]))).size<2)throw Error('衍生品或终端路径不足，请补充产品类别后重试');
  const focus=segment?.focus||main;
  const rows=[...data.up.map(path=>[...path,focus]),...data.down.map(path=>[focus,...path])];
- if(segment){
+ if(segment?.mode==='selection'){
+  const covered=new Set(rows.flat().map(x=>norm(head(x))));
+  const text=norm([data.summary,...data.sections.map(x=>x.body)].join(' '));
+  const missing=segment.path.filter(n=>!covered.has(norm(n))&&!text.includes(norm(n)));
+  if(missing.length)throw Error('请在图中或 Wiki 正文覆盖选中品种，无法确认关联的说明边界：'+missing.slice(0,10).join('、'))
+ }else if(segment){
+  if(segment.path.length>17)throw Error('选中链段过长');
   const at=segment.path.indexOf(focus);
   const ordered=(path:string[],part:string[])=>{
    let i=0;for(const v of path)if(i<part.length&&norm(head(v))===norm(part[i]))i++;

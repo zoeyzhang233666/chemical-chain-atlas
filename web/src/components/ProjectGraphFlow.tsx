@@ -3822,7 +3822,7 @@ function GraphTypeFilterRow(props: {
   const color = entityTypeDotColor(props.colorKey);
   return (
     <label className={cn(
-      "flex cursor-pointer items-center justify-between gap-1.5 rounded-lg px-1.5 py-1.5 text-xs hover:bg-accent",
+      "graph-kind-row flex cursor-pointer items-center justify-between gap-1.5 rounded-lg px-1.5 py-1.5 text-xs hover:bg-accent",
       props.highlight && props.checked && "bg-accent",
     )}>
       <span className="flex min-w-0 items-center gap-1.5">

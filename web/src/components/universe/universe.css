@@ -494,3 +494,10 @@
   background: #253843;
   box-shadow: none;
 }
+
+.atlas-universe label.graph-kind-row:is(:hover, :focus-within, .bg-accent) {
+  background: #243e53;
+  color: #f8fbff;
+  box-shadow: inset 0 0 0 1px #40627a;
+}
+.atlas-universe label.graph-kind-row:is(:hover, :focus-within, .bg-accent) span { color: #f8fbff; }

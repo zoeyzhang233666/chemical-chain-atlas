@@ -5713,14 +5713,24 @@ function SettingsPanel(props: {
   );
 }
 
+const toolNames: Record<string, [string, string]> = {
+  sag_get_chain: ["产业链与 Wiki", "Chains & Wiki"], sag_get_route: ["路线与证据", "Routes & evidence"],
+  sag_search_books: ["跨书全文检索", "Search books"], sag_book_passage: ["回读原书段落", "Book passages"],
+  sag_trace_source: ["知识溯源", "Trace sources"], sag_search: ["项目知识检索", "Knowledge search"],
+  sag_get_event: ["事件与参与方", "Event details"], sag_get_entity: ["实体档案", "Entity details"],
+  sag_get_chunk: ["原文切片", "Text segments"], sag_list_projects: ["知识空间", "Projects"],
+  sag_chain_research: ["研究产业链缺口", "Research gaps"], sag_stage_routes: ["暂存候选路线", "Stage routes"],
+};
+
 function ProjectMcpWorkspace({ settings }: { settings: PublicMcpSettings | null }) {
   const { t } = useI18n();
   const [expandedTool, setExpandedTool] = useState<string | null>(null);
   const clientConfig = settings?.clientConfigs[0];
-  const tools = settings?.tools ?? [];
+  const order = Object.keys(toolNames);
+  const tools = [...(settings?.tools ?? [])].sort((a,b) => order.indexOf(a.name) - order.indexOf(b.name));
   return (
     <section className="min-h-0 flex-1 overflow-y-auto px-4 py-4 md:px-6">
-      <div className="mx-auto grid max-w-4xl gap-4">
+      <div className="mx-auto grid max-w-6xl gap-4">
         <header className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-xl font-semibold">{t("MCP 接入", "MCP connection")}</h2>
@@ -5747,17 +5757,13 @@ function ProjectMcpWorkspace({ settings }: { settings: PublicMcpSettings | null 
           </div>)}
         </div>
         {tools.length > 0 && (
-          <details className="rounded-md border border-border">
-            <summary className="cursor-pointer rounded-md px-3 py-2 text-sm font-medium hover:bg-accent">
-              {t("工具与参数", "Tools and parameters")}
-            </summary>
-            <div className="space-y-2 px-3 pb-3 pt-1">
-              {tools.map((tool) => (
-                <McpToolCard key={tool.name} tool={tool} expanded={expandedTool === tool.name}
-                  onToggle={() => setExpandedTool((current) => current === tool.name ? null : tool.name)} />
-              ))}
+          <section>
+            <h3 className="mb-3 mt-2 font-semibold">{t("可用工具", "Available tools")}</h3>
+            <div className="grid items-start gap-3 [grid-template-columns:repeat(auto-fit,minmax(min(290px,100%),1fr))]">
+              {tools.map(tool => <McpToolCard key={tool.name} tool={tool} expanded={expandedTool === tool.name}
+                onToggle={() => setExpandedTool(current => current === tool.name ? null : tool.name)} />)}
             </div>
-          </details>
+          </section>
         )}
       </div>
     </section>
@@ -5774,52 +5780,26 @@ function McpToolCard({
   onToggle: () => void;
 }) {
   const { t } = useI18n();
+  const [cnTitle, enTitle] = toolNames[tool.name] || [tool.name, tool.name];
+  const book = /book|source/.test(tool.name), chain = /chain|route/.test(tool.name);
+  const Icon = book ? BookOpen : chain ? Network : tool.name === "sag_search" ? Search : Database;
   return (
-    <div
-      className={cn(
-        "rounded-md border border-border",
-        expanded && "border-foreground/30 bg-muted/20",
-      )}
-    >
-      <button
-        type="button"
-        className="flex w-full items-start gap-3 p-3 text-left"
-        aria-expanded={expanded}
-        onClick={onToggle}
-      >
-        <ChevronRight
-          className={cn(
-            "mt-0.5 h-4 w-4 shrink-0 text-muted-foreground transition-transform",
-            expanded && "rotate-90",
-          )}
-        />
-        <div className="min-w-0 flex-1">
-          <div className="text-sm font-semibold">{tool.name}</div>
-          <div className="mt-1 text-xs leading-5 text-muted-foreground">
-            {tool.description}
-          </div>
-        </div>
-        <span className="shrink-0 text-xs text-muted-foreground">
-          {expanded ? t("收起", "Collapse") : t("展开", "Expand")}
-        </span>
+    <article className="grid min-w-0 gap-3 self-stretch rounded-2xl border border-border bg-background p-4 shadow-sm transition-colors hover:border-primary/50">
+      <div className="flex items-center gap-3">
+        <span className={cn("grid size-10 shrink-0 place-items-center rounded-xl", book ? "bg-teal-500/10 text-teal-600 dark:text-teal-300" : chain ? "bg-primary/10 text-primary" : "bg-sky-500/10 text-sky-600 dark:text-sky-300")}><Icon className="size-5"/></span>
+        <div><h4 className="font-semibold">{t(cnTitle,enTitle)}</h4>
+        <code className="select-text text-xs text-muted-foreground">{tool.name}</code></div>
+      </div>
+      <p className="text-[13px] leading-6 text-muted-foreground">{tool.description}</p>
+      <button className="flex items-center gap-1 self-end justify-self-start text-xs font-medium text-primary" type="button" aria-expanded={expanded} onClick={onToggle}>
+        {expanded ? t("收起参数", "Hide schema") : t("参数与示例", "Schema and example")}
+        <ChevronRight className={cn("size-3.5", expanded && "rotate-90")}/>
       </button>
-      {expanded ? (
-        <div className="space-y-3 border-t border-border p-3 pt-3">
-          <JsonBlock
-            title={t("输入参数 Schema", "Input schema")}
-            value={tool.inputSchema}
-            compact
-            preserveRaw
-          />
-          <JsonBlock
-            title={t("调用示例", "Call example")}
-            value={tool.example}
-            compact
-            preserveRaw
-          />
-        </div>
-      ) : null}
-    </div>
+      {expanded && <div className="min-w-0 space-y-3 border-t border-border pt-3">
+        {[[t("调用示例","Example"),tool.example],[t("输入参数","Schema"),tool.inputSchema]].map(([label,value]) =>
+          <div key={String(label)}><b className="text-xs">{String(label)}</b><pre className="mt-1 max-h-60 select-text overflow-auto whitespace-pre-wrap break-words rounded-lg bg-muted p-3 text-xs leading-5 text-foreground">{JSON.stringify(value,null,2)}</pre></div>)}
+      </div>}
+    </article>
   );
 }
 
@@ -5873,7 +5853,7 @@ function CopyableCodeBlock({ label, value }: { label: string; value: string }) {
           : status === "failed" ? t("自动复制失败。配置已选中，可直接使用系统复制快捷键。", "Could not copy automatically. Use your system copy shortcut to copy the selected config.")
           : ""}
       </div>
-      <pre ref={codeRef} className="max-h-80 overflow-auto whitespace-pre-wrap break-words rounded-xl bg-slate-900 p-4 font-mono text-[13px] leading-6 text-slate-100">
+      <pre ref={codeRef} className="max-h-48 select-text overflow-auto whitespace-pre-wrap break-words rounded-xl border border-border bg-muted/60 px-5 py-3 font-mono text-[13px] leading-5 text-foreground">
         {value}
       </pre>
     </div>

@@ -72,11 +72,7 @@ dialog.lib-dialog.is-map[open]{width:min(96vw,1740px);height:95vh}
 .pn-root [role=alert]{padding:8px 14px;margin:12px 0;color:var(--accent-color);background:var(--accent-softer);border-radius:7px}
 @media(max-width:980px){.pn-article{grid-template-columns:1fr;gap:25px;padding:28px}.pn-article aside{position:static}.pn-bar{padding:8px;gap:5px;flex-wrap:wrap}.pn-bar .lib-btn{padding:5px 7px}.pn-bar select{max-width:100px}.pn-tools{padding-inline:10px}}
 
-.pn-context{max-height:30%;overflow:auto;padding:14px 22px;font-size:14px;line-height:1.8;background:var(--surface-panel);border-top:1px solid var(--hairline)}
-.pn-context h3{font-weight:650;font-size:16px;margin-right:10px}
-.pn-context .lib-row span{font-size:13px;color:var(--text-muted)}
-.pn-context p{margin:5px 0;max-width:90em}
-.pn-context summary,.pn-docs a{cursor:pointer;color:var(--chem-blue);font-size:13px}
+.pn-docs a{cursor:pointer;color:var(--chem-blue);font-size:13px}
 .pn-root .pn-canvas{margin-top:0;border-radius:0;border-width:1px 0 0}
 .pn-article .pn-notes a{color:var(--chem-blue)}
 
@@ -144,10 +140,6 @@ dialog:has(.pn-full)>.lib-dialogtop,.pn-root:has(>.pn-full)>:not(.pn-stage){disp
 .pn-pager{display:flex;align-items:center;gap:10px;margin:10px 0;font-size:13px}
 .pn-pager span{flex:1;color:var(--text-muted)}
 
-.pn-explained{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(284px,100%),1fr));gap:9px;margin:7px 0}
-.pn-explained>div{background:var(--surface-page);padding:10px 14px;border-radius:9px;overflow-wrap:anywhere}
-.pn-explained strong,.pn-explained small{display:block}
-.pn-explained p{font-size:13px;line-height:1.65}
 .pn-range{display:flex;align-items:center;gap:12px;border-top:1px solid var(--hairline);padding:10px 20px;font-size:14px}
 .pn-range .lib-grow{min-width:0;overflow-wrap:anywhere}
 .pn-range select{max-width:100%;margin-top:4px}
@@ -155,3 +147,30 @@ dialog:has(.pn-full)>.lib-dialogtop,.pn-root:has(>.pn-full)>:not(.pn-stage){disp
 .pn-study-path{padding:12px 16px;background:var(--surface-page);border-left:3px solid var(--accent-color);border-radius:4px}
 .pn-tools>b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:34%}
 .pn-tools{flex-wrap:wrap}
+.pn-canvas[data-box=true],.pn-canvas[data-box=true] .pn-paper button{cursor:crosshair}
+.pn-marquee{display:none;position:absolute;z-index:3;pointer-events:none;background:#13849d24;border:1.5px solid #087b9a;outline:1px solid #ffffff80}
+.pn-range .pn-picked{display:flex;flex-wrap:wrap;gap:4px;overflow:auto;max-height:68px;padding-top:4px}
+.pn-picked button{border-radius:7px;background:var(--surface-page);border:1px solid var(--hairline);padding:3px 8px;font-size:13px}
+.pn-picked button:hover{color:var(--accent-color)}
+.pn-range label select{max-width:14em}
+.pn-tools{flex-wrap:wrap}
+
+.pn-article article p+p{margin-top:10px}
+.pn-article .pn-route-table{margin:16px 0 22px;border:1px solid var(--hairline);border-radius:11px;overflow:hidden}
+.pn-article .pn-route-table h3{padding:10px 14px;background:var(--surface-page);margin:0}
+.pn-route-table>div{display:flex;flex-wrap:wrap;align-items:center;gap:5px;padding:10px 14px;font-size:14px;line-height:1.7;border-top:1px solid var(--hairline)}
+.pn-route-table svg{color:var(--text-muted)}
+.pn-reading{padding:6px 0 6px 17px;border-left:3px solid var(--hairline);margin:18px 0 22px}
+.pn-reading a{color:var(--chem-blue);font-size:14px;display:inline-block;margin-bottom:6px}
+
+.pn-categories,.pn-channel-status,.pn-outside{display:flex;gap:7px 12px;align-items:center;flex-wrap:wrap;font-size:12px;margin-top:10px}
+.pn-categories button{padding:5px 9px;border-radius:7px;border:1px solid var(--hairline);font-size:13px;color:var(--text);cursor:pointer}
+.pn-categories button[aria-pressed=true]{background:var(--accent-soft);color:var(--accent-color);border-color:currentColor}
+.pn-categories button:disabled{opacity:.55;cursor:auto}
+.pn-channel-status span{color:var(--text-muted)}
+.pn-channel-status span[data-ready=true]{color:var(--chem-blue)}
+.pn-web .pn-channel-status details{padding:0;border:0;margin:0}
+.pn-channel-status details[open]{width:100%}
+.pn-channel-status details div{display:inline-block;margin:6px 14px 0 0}
+.pn-outside a{color:var(--chem-blue)}
+.pn-search-log{font-size:13px;padding:9px 12px;background:var(--surface-page);border-radius:8px;line-height:1.7;overflow-wrap:anywhere}

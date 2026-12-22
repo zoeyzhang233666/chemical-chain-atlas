@@ -594,10 +594,10 @@ export default function ProjectGraph3D(props: Props) {
   const mountRef = React.useRef<HTMLDivElement>(null);
   const sceneApiRef = React.useRef<OrbitalSceneApi | null>(null);
   const rendererRef = React.useRef<OrbitalRenderer | null>(null);
-  const autoRotateRef = React.useRef(false);
+  const autoRotateRef = React.useRef(true);
   const callbacks = React.useRef(props);
   callbacks.current = props;
-  const [autoRotate, setAutoRotate] = React.useState(false);
+  const [autoRotate, setAutoRotate] = React.useState(true);
   const [eventSurfaceMode, setEventSurfaceMode] = React.useState<EventSurfaceMode>("plates");
   const slice = React.useMemo(() => toOrbitalSlice(props.data), [props.data]);
   const layout = React.useMemo(() => buildOrbitalLayout(slice), [slice]);
