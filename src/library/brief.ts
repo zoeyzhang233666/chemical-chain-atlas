@@ -1,3 +1,4 @@
+import {studiesOf} from './study.js';
 import {centered} from './focus.js';
 import {z} from 'zod';
 import {crossSection,placeSummary,atlasMatch,contextOf,selectedPaths,withContext,relationName,branchReading} from './handbook.js';
@@ -70,7 +71,11 @@ export async function chainBrief(maps:Sheet[],t:T,facts:Fact[],events:Event[],hi
  const {match,sheet,term,topic,source,version,mode}=result;
  const node=match.node||(mode==='sector'?match.hits[0]:undefined);
  const focused=result.focused;
- const base={focus:mode==='product'?topic:term,topic,source,version,coverage:focused?(sheet.catalog?'用料与场景':sheet.typical?'同类工艺':sheet.up.length&&sheet.down.length?'品种上下游':'品种分支'):relationName[mode],node:node?.key,inside:!focused&&mode!=='product'};
+ const studies=studiesOf(topic,maps);
+ const base={focus:sheet.study?.focus||(mode==='product'?topic:term),topic,source,version,
+  ...(sheet.study?{parent:sheet.study.owner}:{}),
+  ...(studies.length?{studies:studies.slice(0,3).map(s=>s.topic),studyCount:studies.length}:{}),
+  coverage:focused?(sheet.catalog?'用料与场景':sheet.typical?'同类工艺':sheet.up.length&&sheet.down.length?'品种上下游':'品种分支'):relationName[mode],node:node?.key,inside:!focused&&mode!=='product'};
  if(t.view==='wiki'){
   const variants=crossSection(match);
   return {...base,book:books[0],local:local[0],context:variants?.card?.summary,seeAlso:variants?.sources.slice(0,8).map(m=>m.topic),wiki:result.wiki()}

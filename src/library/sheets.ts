@@ -1,3 +1,4 @@
+import {checkScope,studyRoutes} from './study.js';
 import {bindShelf,shelf,centered,readingList,officialNotes} from './focus.js';
 import {z} from 'zod';
 import curated from './domestic.json' with {type:'json'};
@@ -16,7 +17,7 @@ const study=z.object({owner:clean(120),path:z.array(title).min(1).max(160),focus
 const explanation=z.object({from:title,to:title,description:clean(160,4)});
 const sheet=z.object({
  subtitle:clean(60),summary:clean(450,32),
- up:z.array(route).min(1).max(18),down:z.array(route).min(4).max(48),
+ up:z.array(route).max(18),down:z.array(route).max(48),
  sections:z.array(z.object({title:clean(50),body:clean(780,40)})).min(3).max(7),
  relations:z.array(explanation).max(64).optional()
 });
@@ -46,8 +47,18 @@ const citation=z.object({
  at:z.object({book:z.string().regex(/^[a-f0-9]{64}$/),seq:z.number().int().nonnegative(),lo:z.number().int().nonnegative(),hi:z.number().int().positive()}).optional()
 });
 const input=z.object({study,references:z.array(citation).max(25).default([]),topic:title,data:sheet,model:z.string().regex(/^[A-Za-z0-9_:+/.-]{1,96}$/),sources:z.array(clean(220)).max(12).default([])});
-export function validateMap(value:unknown){
+export function validateMap(value:unknown,generated=false){
  const {topic,model,data,sources,references,study:segment}=input.parse(value);
+ if(segment&&generated){
+  // The two selected sides may be short or share the same first process.
+  // Only restore paths with labels that meet our rendering constraints.
+  const anchors={...segment,branches:segment.branches?.filter(r=>r.every(v=>label.safeParse(v).success))};
+  if(segment.mode||segment.path.every(v=>label.safeParse(v).success)){
+   const paths=studyRoutes(anchors,data);
+   data.up=z.array(route).max(18).parse(paths.up);
+   data.down=z.array(route).max(48).parse(paths.down)
+  }
+ }
  const original=findMap(topic);
  const main=original?.topic||identity(topic);
  // A grade (重质纯碱) may resolve to a family for lookup but remains a valid branch.
@@ -61,23 +72,12 @@ export function validateMap(value:unknown){
    seen.add(names.join('/'))
   }
  }
- if(data.down.filter(r=>r.length>1).length<3||new Set(data.down.map(r=>head(r[0]))).size<2)throw Error('衍生品或终端路径不足，请补充产品类别后重试');
+ if(!segment&&(!data.up.length||data.down.length<4||data.down.filter(r=>r.length>1).length<3||new Set(data.down.map(r=>head(r[0]))).size<2))throw Error('衍生品或终端路径不足，请补充产品类别后重试');
  const focus=segment?.focus||main;
  const rows=[...data.up.map(path=>[...path,focus]),...data.down.map(path=>[focus,...path])];
- if(segment?.mode==='selection'){
-  const covered=new Set(rows.flat().map(x=>norm(head(x))));
-  const text=norm([data.summary,...data.sections.map(x=>x.body)].join(' '));
-  const missing=segment.path.filter(n=>!covered.has(norm(n))&&!text.includes(norm(n)));
-  if(missing.length)throw Error('请在图中或 Wiki 正文覆盖选中品种，无法确认关联的说明边界：'+missing.slice(0,10).join('、'))
- }else if(segment){
-  if(segment.path.length>17)throw Error('选中链段过长');
-  const at=segment.path.indexOf(focus);
-  const ordered=(path:string[],part:string[])=>{
-   let i=0;for(const v of path)if(i<part.length&&norm(head(v))===norm(part[i]))i++;
-   return i===part.length
-  };
-  if(at<0||!rows.some(r=>ordered(r,segment.path.slice(0,at+1)))||!rows.some(r=>ordered(r,segment.path.slice(at))))
-   throw Error('深研图未覆盖选中链段，请保留所选节点的名称与先后顺序')
+ if(segment){
+  if(norm(segment.owner)===norm(main))throw Error('深研专题与原图需要不同的名称');
+  checkScope(segment,rows,norm([data.summary,...data.sections.flatMap(x=>[x.title,x.body])].join(' ')))
  }
  if(data.relations){
   const key=(a:string,b:string)=>JSON.stringify([norm(head(a)),norm(head(b))]);
@@ -217,12 +217,12 @@ export function registerMaps(app:FastifyInstance){
   return log(topic)
  });
  app.post(base+'/preview',async(req,reply)=>{
-  try{return {map:validateMap(req.body)}}
+  try{return {map:validateMap(req.body,true)}}
   catch(e){return reply.code(422).send({message:e instanceof z.ZodError?'请按要求检查字段格式和长度（'+e.issues.slice(0,4).map(x=>x.path.join('.')+' '+x.code).join('、')+'）':(e as Error).message})}
  });
  app.post(base,async(req,reply)=>{
   let d:Sheet;
-  try{d=validateMap(req.body)}
+  try{d=validateMap(req.body,true)}
   catch(e){return reply.code(422).send({message:e instanceof z.ZodError?'模型返回的图文不完整或格式不符。请重试或更换模型，原图未变。':(e as Error).message})}
   d.revision=sha(JSON.stringify(d)).slice(0,16);
   d.created=new Date().toISOString();

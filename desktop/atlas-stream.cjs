@@ -14,7 +14,7 @@ function parseOutput(text){
  if(!data||typeof data!=='object'||Array.isArray(data))throw Error('未收到图文对象');
  return data
 }
-function tidy(data,topic){
+function tidy(data,topic,study){
  // Only cosmetic whitespace, exact repeated routes, and the redundant endpoint.
  const text=s=>typeof s==='string'?s.replace(/\s+/g,' ').trim():s;
  if(data.summary)data.summary=text(data.summary);
@@ -28,6 +28,18 @@ function tidy(data,topic){
  if(Array.isArray(data.sections))for(const row of data.sections){
   if(!row||typeof row!=='object')continue;
   row.title=text(row.title);row.body=text(row.body)
+ }
+ // A narrow study may have a single direction. Never apply these
+ // conversions to a missing or malformed full-chain response.
+ if(study){
+  for(const side of ['up','down']){
+   let rows=data[side];
+   if(rows==null)rows=[];
+   if(!Array.isArray(rows))continue;
+   // A flat array of names is ambiguous. Only treat an explicit arrow as a path.
+   data[side]=rows.map(row=>typeof row==='string'&&/[→⇒]/.test(row)?row.split(/[→⇒]/):row)
+     .filter(row=>!Array.isArray(row)||row.length)
+  }
  }
  for(const key of ['up','down']){
   if(!Array.isArray(data[key]))continue;
@@ -138,7 +150,8 @@ async function generate({url,headers,model,system,user,cancel,progress,check}){
    signal.throwIfAborted();
    progress({phase:'validate',chars:output.length,repair});
    try{
-    const data=tidy(parseOutput(output),JSON.parse(user).topic);
+    const {topic,study}=JSON.parse(user);
+    const data=tidy(parseOutput(output),topic,study);
     problem=check?await check(data,model,signal):'';
     signal.throwIfAborted();
     if(!problem)return {data,model,repaired:repair}

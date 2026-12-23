@@ -59,10 +59,12 @@ export function readingRoutes(d:Sheet){
 }
 export function markdown(d:Sheet,items=builtins){
  const more=relatives(d,items).map(m=>'[['+m.topic+']]').join(' · ');
- return ['# '+d.topic+'产业链',d.summary,...d.sections.flatMap(s=>['## '+s.title,s.body]),
+ const children=items.filter(m=>m.study&&norm(m.study.owner)===norm(d.topic));
+ return ['# '+(d.study?d.subtitle:d.topic+'产业链'),d.summary,...d.sections.flatMap(s=>['## '+s.title,s.body]),
  ...readingGuide(d).flatMap((g,i)=>[...(i?[]:['## 资料对读']),g.text+'　['+g.title+']('+g.url+')']),
  ...readingRoutes(d).flatMap(g=>['## '+g.title,g.rows.map(row=>'- '+row.join(' → ')).join('\n')]),
- ...(d.study?['## 深研链段',d.study.owner+' · '+d.study.path.join(d.study.mode?'、':' → ')]:[]),
+ ...(children.length?['## 深研专题',...children.map(c=>'- [['+c.topic+']]　'+c.subtitle)]:[]),
+ ...(d.study?['## 深研链段','原图 [['+d.study.owner+']] · '+d.study.path.join(d.study.mode?'、':' → ')]:[]),
  ...(d.relations?.length?['## 工艺与应用补充',...d.relations.map(r=>r.description)]:[]),
  ...(more?['## 延伸阅读',more]:[]),'## 图文说明',...d.sources,...(d.references||[]).map(x=>'- '+(x.support?x.support+'　':'')+x.title+(x.url?'  '+x.url:'')),
  ...(d.model?['由 '+d.model+' 辅助编写。请核对原始资料后再用于业务判断。']:[])].join('\n\n')+'\n'
@@ -74,7 +76,7 @@ export function labelMatches(label:string,term:string){
 type Place={sheet:Sheet;label:string;up:boolean;index:number};
 function lookupIndex(items:Sheet[]){
  const members=new Map<string,Place[]>();
- for(const sheet of items)for(const up of [false,true]){
+ for(const sheet of items)if(!sheet.study)for(const up of [false,true]){
   for(const row of up?sheet.up:sheet.down)row.forEach((label,i)=>{
    const raw=head(label);
    for(const name of new Set([raw,...raw.split(/[、＋]/),...label.split('~').slice(1).filter(t=>/^[a-zA-Z0-9-]+$/.test(t))])){
