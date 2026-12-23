@@ -429,8 +429,7 @@ function ProjectGraphCanvas(props: GraphProps) {
     new Set(),
   );
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
-  const [mode, setMode] = useState<"2d" | "3d">(() =>
-    localStorage.getItem("sag:hypergraph:mode") === "2d" ? "2d" : "3d");
+  const [mode, setMode] = useState<"2d" | "3d">("3d");
   const [storedFilters] = useState(() => {
     if (!props.preferenceKey) return [];
     try {
@@ -466,9 +465,7 @@ function ProjectGraphCanvas(props: GraphProps) {
   const [entityFilterUsed, setEntityFilterUsed] = useState(() =>
     Boolean(props.preferenceKey && localStorage.getItem(`${props.preferenceKey}:entity-filter`) === "true")
   );
-  useEffect(() => {
-    if (!sceneUnavailable) localStorage.setItem("sag:hypergraph:mode", mode);
-  }, [mode, sceneUnavailable]);
+
   useEffect(() => {
     if (!props.preferenceKey) return;
     localStorage.setItem(`${props.preferenceKey}:types`, JSON.stringify([...selectedEntityTypes]));
@@ -1509,7 +1506,7 @@ function ProjectGraphCanvas(props: GraphProps) {
           pointer-events: none;
         }
       `}</style>
-      <div ref={graphToolbarRef} className="pointer-events-none absolute inset-x-3 top-3 z-20">
+      <div ref={graphToolbarRef} className="atlas-graph-head pointer-events-none absolute inset-x-3 top-3 z-20">
       <GraphSearchBox {...props} eventDisplayLimit={eventDisplayLimit} control={queryControl} revealSuggestion={revealSuggestion}>
         <div role="group" aria-label={graphText(props.language, "图谱视图", "Graph view")} className="flex gap-1">
           <Button type="button" size="sm" variant={mode === "2d" ? "default" : "outline"}
@@ -1652,14 +1649,14 @@ function ProjectGraphCanvas(props: GraphProps) {
             <ProjectGraph3D data={sceneData}
               loadingLabel={graphText(props.language, "正在加载 3D 图谱", "Loading 3D graph")}
               loadingData={props.initialLoading}
-              selectedId={sceneData.nodes.some(({ id }) => id === selectedNodeId) ? selectedNodeId : props.entityScope?.id ?? null}
+              selectedId={sceneData.nodes.some(({ id }) => id === selectedNodeId) ? selectedNodeId : null}
               camera={camera} controls={controls}
               onUnavailable={unavailable} onClear={() => {
                 setSelectedNodeId(null);
                 props.onClearSelection();
               }}
               onSelect={(id) => { const node = sceneData.nodes.find((item) => item.id === id); if (node) selectGraphNode(id, node); }} />
-          {sceneData.cropped && <span className="pointer-events-none absolute bottom-12 left-3 rounded bg-background/85 px-2 py-1 text-xs text-muted-foreground">
+          {sceneData.cropped && <span className="atlas-orbital-note pointer-events-none absolute bottom-12 left-3 rounded px-2 py-1 text-xs text-muted-foreground">
             {graphText(props.language, "本页部分外轨节点或关系已简化。", "Some related nodes or links on this page are simplified.")}
           </span>}
         </SceneBoundary>

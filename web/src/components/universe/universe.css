@@ -501,3 +501,43 @@
   box-shadow: inset 0 0 0 1px #40627a;
 }
 .atlas-universe label.graph-kind-row:is(:hover, :focus-within, .bg-accent) span { color: #f8fbff; }
+
+/* The scene has its own dark surface, including during lazy loads and paging. */
+.atlas-universe .atlas-graph-head .atlas-graph-toolbar [role="status"] {
+  background: transparent;
+  color: #d9e9f0;
+}
+.atlas-universe .atlas-graph-head .atlas-graph-toolbar button.lib-action {
+  background: #161f2b;
+  border-color: rgb(163 191 216 / .20);
+  color: #d9e9f0;
+}
+.atlas-universe .atlas-graph-head .atlas-graph-toolbar button.lib-action:hover {
+  background: #274754;
+  color: #edfcff;
+}
+.atlas-universe .atlas-orbital-note { color: #b4c1ce; background: rgb(11 16 32 / .88); }
+.atlas-universe .atlas-graph-head svg.absolute { z-index: 1; }
+.atlas-universe .atlas-graph-head .text-muted-foreground { color: #acbccd; }
+.atlas-universe .atlas-orbital-tools .atlas-graph-event-popover {
+  color-scheme: dark;
+  color: #dfebf3;
+  background: rgb(17 23 31 / .98);
+  border-color: rgb(163 191 216 / .24);
+}
+.atlas-orbital-tools .atlas-graph-event-popover :is(.text-foreground, .atlas-graph-event-choice) { color: #dfebf3; }
+.atlas-orbital-tools .atlas-graph-event-popover .text-muted-foreground { color: #b1c3d4; }
+.atlas-orbital-tools .atlas-graph-event-popover .atlas-graph-event-choice:hover { background: #273644; }
+.atlas-orbital .sag-orbital-label { width: max-content; }
+.atlas-orbital .sag-orbital-label[data-active="true"] {
+  max-width: min(245px, 48vw);
+  font-size: 12px;
+  line-height: 1.4;
+}
+.atlas-orbital .sag-orbital-label[data-active="true"] span {
+  display: -webkit-box;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}

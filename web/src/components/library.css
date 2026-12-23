@@ -90,3 +90,10 @@
 .lib-reader article p:has(>img:only-child){text-indent:0;text-align:center}
 .lib-reader article p:empty{display:none}
 .lib-reader article img{height:auto}
+
+.lib-match-switch{display:flex;flex-shrink:0;border:1px solid var(--hairline);background:var(--surface-page);border-radius:9px;padding:3px;gap:2px}
+.lib-match-switch button{font-size:13px;padding:5px 9px;cursor:pointer;color:var(--text-muted);border-radius:6px}
+.lib-match-switch button[aria-pressed=true]{background:var(--surface-panel);color:var(--accent-color);font-weight:650;box-shadow:0 1px 3px #182b451a}
+.lib-criteria{font-style:normal;color:var(--chem-blue);margin-right:16px}
+.lib-hit .lib-match-reason{color:var(--chem-blue);font-size:11px;background:var(--surface-page);border-radius:5px;padding:3px 6px}
+.lib-shell .lib-hit mark.lib-reason-word{color:inherit;background:transparent;border-bottom:2px solid #27adac;padding:0}

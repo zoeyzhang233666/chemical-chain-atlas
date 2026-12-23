@@ -11,7 +11,7 @@ type Anchor={book:string;seq:number;lo?:number;hi?:number;target?:string;chunk?:
 type Trace={eventId?:string;entityIds?:string[];entityId?:string;chunkId?:string;otherId?:string;label?:string};
 type Panel={view:'sag';kind:'event'|'entity';term:string;projectId?:string}|{view:'trace';trace:Trace}|{view:'read';at:Anchor}|{view:'search';term:string;chunk?:string;book?:string}|{view:'chain';term:string;nodeKey?:string;projectId?:string};
 type Book={id:string;title:string;author:string;original:string;bytes:string;chapters:number;images:number;linked:number};
-type Result=Anchor&{figures?:{asset?:string;alt?:string;cells?:string[][]}[];before:string;after:string;title:string;chapter:string;match:string};
+type Result=Anchor&{reason?:string;terms?:string[];figures?:{asset?:string;alt?:string;cells?:string[][]}[];before:string;after:string;title:string;chapter:string;match:string};
 type Tree=string|{tag:string;attrs:Record<string,string>;children:Tree[]};
 type Desktop={copyLibrary?:(text:string)=>Promise<void>;exportLibrary?:(kind:string,id:string)=>Promise<string>;libraryBusy?:(flag:boolean)=>void};
 const desktop=(window as Window&{atlasDesktop?:Desktop}).atlasDesktop;
@@ -105,18 +105,24 @@ const updated=()=>window.dispatchEvent(new Event('atlas-books-changed'));
 function revision(){
  const [rev,set]=useState(0);useEffect(()=>{const fn=()=>set(n=>n+1);window.addEventListener('atlas-books-changed',fn);return()=>window.removeEventListener('atlas-books-changed',fn)},[]);return rev
 }
-function SearchHits({query,book,fixing}:{query:string;book:string;fixing?:string}){
+function excerpt(s:string,terms?:string[]){
+ const words=terms?.filter(t=>t.length>0).sort((a,b)=>b.length-a.length);
+ if(!words?.length)return s;
+ const re=new RegExp('('+words.map(t=>t.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')).join('|')+')','gi');
+ return s.split(re).map((v,i)=>i%2?<mark className="lib-reason-word" key={i}>{v}</mark>:v)
+}
+function SearchHits({query,book,fixing,mode}:{query:string;book:string;fixing?:string;mode:'smart'|'exact'}){
  const [offset,set]=useState(0),[picture,show]=useState('');
  const trim=(s:string)=>s.replace(/[\t \u3000]*[\r\n]+[\s\u3000]*/gu,'\n');
- const {value:v,error}=useLoad<{rows:Result[];next:number|null}>('/search',{query,book:book||undefined,offset,limit:30,illustrated:true},revision());
+ const {value:v,error}=useLoad<{rows:Result[];next:number|null;scope?:string}>('/search',{query,mode,book:book||undefined,offset,limit:30,illustrated:true},revision());
  const list=useRef<HTMLDivElement>(null);
  useEffect(()=>{if(list.current)list.current.scrollTop=0},[offset]);
- return <><div className="lib-row lib-pages"><b>原书全文</b><span>{v?.rows.length?`第 ${offset+1}–${offset+v.rows.length} 处${v.next?' · 还有更多':''}`:'按正文位置检索'}</span>
+ return <><div className="lib-row lib-pages"><b>{mode==='smart'?'相关原文':'精确原文'}</b><span>{v?.scope&&<em className="lib-criteria">{v.scope}</em>}{v?.rows.length?`第 ${offset+1}–${offset+v.rows.length} 处${v.next?' · 还有更多':''}`:'按正文位置检索'}</span>
   <button className="lib-btn" disabled={!offset} onClick={()=>set(offset-30)}>上一批</button><button className="lib-btn" disabled={!v?.next} onClick={()=>v?.next&&set(v.next)}>下一批</button></div>
   <div className="lib-scroll" ref={list}>{!v?<Empty error={error}/>:!v.rows.length?<p className="lib-empty">没有找到可检索的正文。可尝试较短的词，或直接阅读原图。</p>:v.rows.map((x,i)=>
   <div key={i} className="lib-hit"><button className="lib-result" onClick={()=>open({view:'read',at:{...x,chunk:fixing}})}>
-   <span className="lib-row"><b>{x.title}</b><span>{x.chapter}</span><small>第 {x.seq+1} 节</small><ChevronRight size={15}/></span>
-   <span className="lib-preview">{trim(x.before).trimStart()}<mark>{x.match}</mark>{trim(x.after).trimEnd()}</span>
+   <span className="lib-row"><b>{x.title}</b><span>{x.chapter}</span>{x.reason&&<small className="lib-match-reason">{x.reason}</small>}<small>第 {x.seq+1} 节</small><ChevronRight size={15}/></span>
+   <span className="lib-preview">{excerpt(trim(x.before).trimStart(),x.terms)}<mark>{x.match}</mark>{excerpt(trim(x.after).trimEnd(),x.terms)}</span>
   </button>
   {!!x.figures?.length&&<div className="lib-figures">{x.figures.map((f,j)=>f.asset?
     <button key={j} title="放大附近原图" onClick={()=>show(base+'/'+x.book+'/file/'+f.asset)}>
@@ -173,6 +179,7 @@ function useShelf(){
 }
 export function Shelf({initial='',filter='',fixing,embedded=false}:{initial?:string;filter?:string;fixing?:string;embedded?:boolean}){
  const {value:data,error:err}=useShelf();
+ const [mode,choose]=useState<'smart'|'exact'>(fixing?'exact':'smart');
  const [input,setInput]=useState(initial),[query,submit]=useState(initial),[book,select]=useState(filter),[manage,toggle]=useState(false);
  const [msg,status]=useState(''),[busy,working]=useState(false);
  const pick=useRef<HTMLInputElement>(null);
@@ -206,12 +213,16 @@ export function Shelf({initial='',filter='',fixing,embedded=false}:{initial?:str
   {manage?<Bindings books={books}/>:<>
   <form className="lib-row" onSubmit={e=>{e.preventDefault();submit(input.trim())}}>
     <select aria-label="检索范围" value={book} onChange={e=>select(e.target.value)}><option value="">全部原书</option>{books.map(b=><option key={b.id} value={b.id}>{b.title} · {b.id.slice(0,7)}</option>)}</select>
-    <input className="lib-grow" value={input} maxLength={160} placeholder="搜索原书正文、化学式、工艺名称…" aria-label="原书全文检索" onChange={e=>setInput(e.target.value)}/>
+    <input className="lib-grow" value={input} maxLength={160} placeholder={mode==='smart'?'例如，钛白粉的需求、纯碱价格影响因素…':'原文词句、化学式、工艺名称…'} aria-label="原书全文检索"  onChange={e=>setInput(e.target.value)}/>
+    <div className="lib-match-switch" role="group" aria-label="匹配方式">
+     <button type="button" aria-pressed={mode==='smart'} onClick={()=>choose('smart')}>模糊匹配</button>
+     <button type="button" aria-pressed={mode==='exact'} onClick={()=>choose('exact')}>精确匹配</button>
+    </div>
     <button className="lib-btn hot" type="submit"><Search size={15}/>全文检索</button>
     {query&&<button type="button" className="lib-btn" onClick={()=>{submit('');setInput('')}}>回书架</button>}
   </form>
   {fixing&&<small>找到证据后打开章节，选中完整原文，再确认关联。</small>}
-  {query?<SearchHits key={query+'#'+book} query={query} book={book} fixing={fixing}/>:!data?<Empty error={err}/>:<>
+  {query?<SearchHits key={query+'#'+book+mode} mode={mode} query={query} book={book} fixing={fixing}/>:!data?<Empty error={err}/>:<>
   <div className="lib-row lib-pages"><b>已保存的原书</b><span>按导入时间排列</span><button className="lib-btn" onClick={()=>open({view:'chain',term:'丙烯'})}><Network size={15}/>产业链与 Wiki</button></div>
   <div className="lib-scroll">
   {!books.length&&<div className="lib-empty"><BookOpen size={36}/><h2>从第一本 EPUB 开始</h2>导入后即可全文检索、查看图片和阅读章节。已有 SAG 文档会自动尝试定位。</div>}

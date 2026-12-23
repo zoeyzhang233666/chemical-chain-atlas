@@ -12,7 +12,7 @@ describe('专题与图文',()=>{
  it('all topics render deterministically with no overlapping nodes',()=>{
   expect(builtins.length).toBeGreaterThanOrEqual(30);
   for(const d of builtins){
-   expect(validateMap({topic:d.topic,data:d,model:'mock-test'}).topic).toBe(d.topic);
+   expect(validateMap({topic:d.topic,study:d.study,data:d,model:'mock-test'}).topic).toBe(d.topic);
    const {nodes,width,height}=layout(d);
    expect(d.down.length).toBeGreaterThanOrEqual(10);
    expect(d.sections.length).toBeGreaterThanOrEqual(3);

@@ -738,8 +738,16 @@ async function smoke(contents, origin, profile, mode) {
     return /一次原料|Primary materials/.test(heading);
   }), 'Source tree did not open');
   await checkPill();
-  assert.equal(await evaluate(() => document.querySelectorAll('.chain-atlas-tree [aria-expanded="true"]').length), 0,
-    'Source tree should start with every branch collapsed');
+  assert.ok(await evaluate(() => {
+    const tree = document.querySelector('.chain-atlas-tree');
+    return tree.querySelectorAll('[aria-expanded="true"]').length === 8 &&
+      tree.querySelector('.chain-atlas-children .chain-atlas-row') &&
+      !tree.querySelector('.chain-atlas-children .chain-atlas-children');
+  }), 'Source overview should show exactly two levels');
+  await evaluate(() => document.querySelector('.chain-atlas-tree .chain-atlas-branch-count').click());
+  await until(() => evaluate(() =>
+    document.querySelector('.chain-atlas-tree .chain-atlas-row-main')?.getAttribute('aria-expanded') === 'false'
+  ), 'Clicking an open row did not collapse it');
   await evaluate(() => {
     const row = document.querySelector('.chain-atlas-tree .chain-atlas-row-main');
     row.querySelector('.chain-atlas-branch-count').click();
@@ -772,22 +780,30 @@ async function smoke(contents, origin, profile, mode) {
       index?.textContent.includes('制造业') &&
       !index.textContent.includes('原油及石油产品');
   }), 'Applications tree did not switch independently');
-  await checkPill();
-  console.log('Subtopic buttons open on both tracks.');
-  assert.equal(await evaluate(() => document.querySelectorAll('.chain-atlas-tree [aria-expanded="true"]').length), 0,
-    'Applications tree should start with every branch collapsed');
   const expandTree = await atlasText('全部展开', 'Expand all');
-  await until(() => treeAction(expandTree), 'Applications tree expand action was unavailable');
-  await until(() => evaluate(() => {
-    const tree = document.querySelector('.chain-atlas-tree');
-    return tree?.querySelectorAll('.chain-atlas-row-main[aria-expanded="true"]').length > 950 &&
-      tree.textContent.includes('氧化铁脱硫介质') && tree.textContent.includes('苯并三氮唑');
-  }), 'Expanding the whole track did not open deep application branches');
+  assert.equal(await treeAction(expandTree), false, 'The application directory must open fully expanded');
+  // Off-screen blocks are intentionally unmounted. Visit distant branches instead
+  // of counting thousands of DOM elements in a single viewport.
+  for (const [index, word] of [[3800, '氧化铁脱硫介质'], [3602, '苯并三氮唑']]) {
+    await evaluate(index => {
+      const blocks = document.querySelectorAll('.chain-atlas-tree > li[role=presentation]');
+      blocks[Math.floor(index/32)].scrollIntoView({block:'center'});
+    }, index);
+    await until(() => evaluate(word => {
+      const tree = document.querySelector('.chain-atlas-tree');
+      return tree.textContent.includes(word) && !tree.querySelector('[aria-expanded="false"]');
+    }, word), 'Missing deep application branch: ' + word);
+  }
   assert.equal(await evaluate(() => document.querySelectorAll('.chain-atlas a[href], .chain-atlas-note, .chain-atlas-unmatched').length), 0,
     'Atlas should not display external links, explanatory notes, or unmatched notices');
   await until(() => treeAction(closeTree), 'Applications tree collapse action was unavailable');
   await until(() => evaluate(() => document.querySelectorAll('.chain-atlas-tree .chain-atlas-row-main[aria-expanded="true"]').length === 0),
     'Collapse all did not reset the applications track');
+  await checkPill();
+  console.log('Subtopic buttons open on both tracks.');
+  await until(() => treeAction(expandTree), 'Applications tree expand action was unavailable');
+  await until(() => evaluate(() => Boolean(document.querySelector('.chain-atlas-tree [aria-expanded="true"]'))), 'Applications did not re-expand');
+  await until(() => treeAction(closeTree), 'Could not collapse the directory after expansion');
   const enterAtlasSearch = query => evaluate(query => {
     const input = document.querySelector('.chain-atlas-search input');
     if (!input) return false;

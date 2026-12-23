@@ -7,12 +7,13 @@ import {createHash,randomUUID} from 'node:crypto';
 import {Worker} from 'node:worker_threads';
 import {z} from 'zod';
 import {type FastifyInstance} from 'fastify';
+import {relatedBooks} from './book-search.js';
 import {pool} from '../db/pool.js';
 import {grams,hits,type Edition} from './epub.js';
 import {trace,documents,remap,correct} from './anchors.js';
 import {registerRoutes} from './routes.js';
 const id=z.string().regex(/^[0-9a-f]{64}$/),seq=z.coerce.number().int().nonnegative(),uuid=z.guid();
-const q=z.object({balanced:z.boolean().optional(),illustrated:z.boolean().optional(),query:z.string().trim().min(1).max(160),book:id.optional(),offset:seq.default(0),limit:seq.min(1).max(60).default(30)});
+const q=z.object({mode:z.enum(['smart','exact']).optional(),balanced:z.boolean().optional(),illustrated:z.boolean().optional(),query:z.string().trim().min(1).max(160),book:id.optional(),offset:seq.default(0),limit:seq.min(1).max(60).default(30)});
 const location=z.object({book:id,seq,lo:seq,hi:seq});
 const hitCache=new Map<string,ReturnType<typeof hits>>();
 let hitCount=0;
@@ -151,7 +152,9 @@ export function registerBooks(app:FastifyInstance){
   })
  });
  app.post(base+'/search',async req=>{
-  const query=q.parse(req.body),result=query.balanced?await rankedBooks(query):await searchBooks(query);
+  const query=q.parse(req.body);
+  const nearby=query.mode==='smart'?await relatedBooks(query):null;
+  const result=nearby?.rows.length||nearby&&query.offset?nearby:query.balanced?await rankedBooks(query):await searchBooks(query);
   if(query.illustrated)await illustrate(result.rows);
   return result
  });

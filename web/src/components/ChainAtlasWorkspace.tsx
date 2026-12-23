@@ -48,6 +48,41 @@ function collapsedSelection(rootId?: string): TreeSelection {
   return { rootId, expanded: new Set() };
 }
 
+// The overview shows two levels. Only the large S-01 subtree starts collapsed.
+function initialDirectory(track: ChainTrack, root?: ChainNode): TreeSelection {
+  const { entries, roots } = chainAtlas[track];
+  if (root && track === "source" && root === roots[0]) return collapsedSelection(root.id);
+  const nodes = !root && track === "source" ? roots : entries;
+  const visible = nodes.filter(item => item.children.length && (!root || (item.parents[0] ?? item).id === root.id));
+  return { rootId: root?.id, expanded: new Set(visible.map(item => item.id)) };
+}
+
+// A fully open directory has thousands of entries. Reserve the measured heights
+// of off-screen blocks so the scroll thumb stays stable as rows are recycled.
+function DirectoryBlock({items, pinned, render}: {
+  items: ChainNode[]; pinned: boolean; render: (node: ChainNode) => ReactNode;
+}) {
+  const box = useRef<HTMLLIElement>(null);
+  const [inView, show] = useState(false);
+  const height = useRef(0);
+  const [focused, focus] = useState(false);
+  useEffect(() => {
+    const el = box.current!;
+    const observer = new IntersectionObserver(([entry]) => {
+      if (!entry.isIntersecting && el.firstChild) height.current = el.offsetHeight;
+      show(entry.isIntersecting);
+    }, {root: el.closest(".chain-atlas-scroll"), rootMargin: "750px 0px"});
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+  const visible = pinned || inView || focused;
+  return <li ref={box} role="presentation"
+    onFocus={() => focus(true)} onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) focus(false); }}
+    style={visible ? undefined : {height: height.current || 46 * items.length - 4}}>
+    {visible && <ul className="chain-atlas-tree">{items.map(render)}</ul>}
+  </li>;
+}
+
 function mentionTerm(item: ChainNode) {
   return (item.terms.find(s => s.length >= 2 && !/^[A-Z]-\d+/.test(s)) ?? item.label).trim();
 }
@@ -76,8 +111,8 @@ export default function ChainAtlasWorkspace({ project, ...actions }: Actions & {
   const { t } = useI18n();
   const [track, setTrack] = useState<ChainTrack>("source");
   const [selections, setSelections] = useState<Record<ChainTrack, TreeSelection>>(() => ({
-    source: collapsedSelection(),
-    applications: collapsedSelection(),
+    source: initialDirectory("source"),
+    applications: initialDirectory("applications"),
   }));
   const [query, setQuery] = useState("");
   const [resultPage, setResultPage] = useState(0);
@@ -165,7 +200,7 @@ export default function ChainAtlasWorkspace({ project, ...actions }: Actions & {
 
   function chooseRoot(item: ChainNode) {
     setQuery("");
-    updateSelection(() => collapsedSelection(item.id));
+    updateSelection(() => initialDirectory(track, item));
     content.current?.scrollTo(0, 0);
   }
 
@@ -236,6 +271,8 @@ export default function ChainAtlasWorkspace({ project, ...actions }: Actions & {
     </div>;
   }
 
+  const windowed = !searchTerm && nodes.length > 320;
+  const rows = root && !searchTerm ? nodes.slice(1) : nodes;
   function renderNode(item: ChainNode, searchResult: boolean) {
 
     const branch = item.children.length > 0;
@@ -270,7 +307,8 @@ export default function ChainAtlasWorkspace({ project, ...actions }: Actions & {
       </>
     );
     return (
-      <li key={item.id} data-chain-node={item.id} className="chain-atlas-node">
+      <li key={item.id} data-chain-node={item.id} className="chain-atlas-node"
+        style={windowed ? {marginInlineStart: 28 * Math.max(0, item.parents.length - Number(!!root))} : undefined}>
         <div className="chain-atlas-row" data-focused={selection.focusedId === item.id} data-branch={branch} data-root={item.parents.length === 0}>
           {searchResult || branch ? (
             <button className="chain-atlas-row-main" type="button"
@@ -284,7 +322,7 @@ export default function ChainAtlasWorkspace({ project, ...actions }: Actions & {
               nodeKey:(track==='source'?'s':'a')+item.id,projectId}}))}>{rowContent}</button>}
           {renderMatchAction(item)}
         </div>
-        {!searchResult && open && branch ? (
+        {!windowed && !searchResult && open && branch ? (
           <ul className="chain-atlas-children">{item.children.map(child => renderNode(child, false))}</ul>
         ) : null}
       </li>
@@ -341,7 +379,11 @@ export default function ChainAtlasWorkspace({ project, ...actions }: Actions & {
               </div>
             ) : (
               <ul className={searchTerm ? "chain-atlas-results" : "chain-atlas-tree"}>
-                {(searchTerm ? nodes : root?.children ?? atlas.roots).map(item => renderNode(item, Boolean(searchTerm)))}
+                {windowed ? Array.from({length: Math.ceil(rows.length / 32)}, (_, i) => {
+                  const items = rows.slice(i * 32, (i + 1) * 32);
+                  return <DirectoryBlock key={items[0].id} items={items} render={item => renderNode(item, false)}
+                    pinned={!i || items.some(item => item.id === selection.focusedId)} />;
+                }) : (searchTerm ? nodes : root?.children ?? atlas.roots).map(item => renderNode(item, Boolean(searchTerm)))}
               </ul>
             )}
           </div>

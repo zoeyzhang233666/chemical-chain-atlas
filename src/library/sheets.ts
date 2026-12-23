@@ -1,3 +1,4 @@
+import {studyDepth,researchTerms} from './depth.js';
 import {checkScope,studyRoutes} from './study.js';
 import {bindShelf,shelf,centered,readingList,officialNotes} from './focus.js';
 import {z} from 'zod';
@@ -15,10 +16,13 @@ const label=clean(35).refine(s=>/^.{1,20}(~[^~]{1,14})?$/.test(s)&&!/[→⇒]|^�
 const route=z.array(label).min(1).max(8);
 const study=z.object({owner:clean(120),path:z.array(title).min(1).max(160),focus:title,mode:z.literal('selection').optional(),branches:z.array(z.array(title).min(1).max(9)).max(32).optional()}).optional();
 const explanation=z.object({from:title,to:title,description:clean(160,4)});
+const comparison=z.object({columns:z.array(clean(28)).min(2).max(4),rows:z.array(z.array(clean(90))).min(2).max(8)})
+ .refine(t=>t.rows.every(r=>r.length===t.columns.length));
 const sheet=z.object({
  subtitle:clean(60),summary:clean(450,32),
  up:z.array(route).max(18),down:z.array(route).max(48),
- sections:z.array(z.object({title:clean(50),body:clean(780,40)})).min(3).max(7),
+ sections:z.array(z.object({title:clean(50),body:clean(780,40),see:z.array(clean(176)).max(4).optional()})).min(3).max(7),
+ comparison:comparison.optional(),
  relations:z.array(explanation).max(64).optional()
 });
 const professional=new Set(builtins.flatMap(m=>m.references?.map(c=>c.url).filter(Boolean)||[]));
@@ -111,8 +115,16 @@ export async function collection(availableOnly=true){
  return bindShelf(all.map(m=>{
   const refs=m.references?.filter(c=>!c.at||books.has(c.at.book))||[];
   const seen=new Set(refs.map(c=>c.asset||c.url||JSON.stringify(c.at)));
-  const extra:Citation[]=[...readingList([m.topic],books),...officialNotes(m.topic).map(({title,url})=>({title,url}))];
-  const additions=extra.filter(c=>!seen.has(c.asset||c.url||JSON.stringify(c.at)));
+  // A study title is rarely a phrase in an EPUB. Prefer one passage per
+  // selected branch, excluding generic process figures from other industries.
+  const local=m.study?researchTerms(m.study).filter(t=>t!==m.study!.focus).slice(0,4)
+   .flatMap(t=>readingList([t],books).filter(r=>!r.asset).slice(0,1)):readingList([m.topic],books);
+  const extra:Citation[]=[...local,...officialNotes(m.topic).map(({title,url})=>({title,url}))];
+  const additions=extra.filter(c=>{
+   const key=c.asset||c.url||JSON.stringify(c.at);
+   if(seen.has(key))return false;
+   seen.add(key);return true
+  });
   return {...m,references:[...refs,...additions]}
  }),[...books])
 }
@@ -217,13 +229,15 @@ export function registerMaps(app:FastifyInstance){
   return log(topic)
  });
  app.post(base+'/preview',async(req,reply)=>{
-  try{return {map:validateMap(req.body,true)}}
+  try{const map=validateMap(req.body,true);return {map,depth:studyDepth(map)}}
   catch(e){return reply.code(422).send({message:e instanceof z.ZodError?'请按要求检查字段格式和长度（'+e.issues.slice(0,4).map(x=>x.path.join('.')+' '+x.code).join('、')+'）':(e as Error).message})}
  });
  app.post(base,async(req,reply)=>{
   let d:Sheet;
   try{d=validateMap(req.body,true)}
   catch(e){return reply.code(422).send({message:e instanceof z.ZodError?'模型返回的图文不完整或格式不符。请重试或更换模型，原图未变。':(e as Error).message})}
+  const depth=studyDepth(d);
+  if(depth?.issue)return reply.code(422).send({message:'这份草稿还需展开。'+depth.issue});
   d.revision=sha(JSON.stringify(d)).slice(0,16);
   d.created=new Date().toISOString();
   // Upsert holds the row lock and appends atomically. Older revisions remain recoverable.

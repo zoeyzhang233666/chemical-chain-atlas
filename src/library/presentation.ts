@@ -1,3 +1,4 @@
+import {oilStudy} from './oil-study.js';
 import documents from './domestic.json' with {type:'json'};
 import type {Route,Relation,Study} from './shared-paths.js';
 import chemistry from '../data/chain-chemicals.json' with {type:'json'};
@@ -5,8 +6,10 @@ import refining from './refining.json' with {type:'json'};
 import standard from './panoramas.json' with {type:'json'};
 
 export type Citation={title:string;support?:string;match?:string;asset?:string;event?:string;url?:string;at?:{book:string;seq:number;lo:number;hi:number}};
-export type Sheet=Omit<typeof standard[number],'references'> & {study?:Study;relations?:Relation[];catalog?:boolean;contextual?:boolean;typical?:boolean;created?:string;model?:string;revision?:string;references?:Citation[]};
-export const builtins:Sheet[]=[...standard,...refining];
+export type StudyTable={columns:string[];rows:string[][]};
+export type StudySection={title:string;body:string;see?:string[]};
+export type Sheet=Omit<typeof standard[number],'references'|'sections'> & {sections:StudySection[];comparison?:StudyTable;study?:Study;relations?:Relation[];catalog?:boolean;contextual?:boolean;typical?:boolean;created?:string;model?:string;revision?:string;references?:Citation[]};
+export const builtins:Sheet[]=[...standard,...refining,oilStudy];
 export const norm=(s:string)=>s.normalize('NFKC').trim().toLowerCase().replace(/\s+/g,'');
 // Resolve only unambiguous names or identifiers. Molecular formula alone can be an isomer group.
 const identities=new Map<string,string>();
@@ -39,8 +42,8 @@ export function relatives(d:Sheet,items=builtins){
 }
 // A reading supplement is computed independently from the saved revision.
 export function readingGuide(d:Sheet){
- if(d.catalog||d.contextual||d.typical)return [];
- const name=norm(identity(d.study?.focus||d.topic));
+ if(d.catalog||d.contextual||d.typical||d.study)return [];
+ const name=norm(identity(d.topic));
  const matched=documents.filter(doc=>doc.terms.some(t=>norm(identity(t))===name));
  const out:typeof matched=[];
  for(const item of matched.sort((a,b)=>Number(b.terms.slice(0,2).includes(d.topic))-Number(a.terms.slice(0,2).includes(d.topic)))){
@@ -57,10 +60,22 @@ export function readingRoutes(d:Sheet){
   {title:'产品分流与终端去向',rows:d.down.map(r=>[name,...r])}
  ].filter(g=>g.rows.length).map(g=>({...g,rows:g.rows.map(r=>r.map(n=>n.replace(/~(.+)$/,'（$1）')))}))
 }
+export function sectionRefs(section:StudySection,sheet:Sheet){
+ return (section.see||[]).flatMap(title=>{
+  const matches=(sheet.references||[]).filter(r=>r.title===title);
+  return matches.length===1?matches:[]
+ })
+}
+function comparisonText(d:Sheet){
+ const c=d.comparison;
+ if(!c)return [];
+ const row=(items:string[])=>'| '+items.map(t=>t.replaceAll('|','\\|')).join(' | ')+' |';
+ return ['## 关键差异',[row(c.columns),row(c.columns.map(()=>'---')),...c.rows.map(row)].join('\n')]
+}
 export function markdown(d:Sheet,items=builtins){
  const more=relatives(d,items).map(m=>'[['+m.topic+']]').join(' · ');
  const children=items.filter(m=>m.study&&norm(m.study.owner)===norm(d.topic));
- return ['# '+(d.study?d.subtitle:d.topic+'产业链'),d.summary,...d.sections.flatMap(s=>['## '+s.title,s.body]),
+ return ['# '+(d.study?d.subtitle:d.topic+'产业链'),d.summary,...comparisonText(d),...d.sections.flatMap(s=>['## '+s.title,s.body,...sectionRefs(s,d).map(r=>r.url?'['+r.title+']('+r.url+')':r.title)]),
  ...readingGuide(d).flatMap((g,i)=>[...(i?[]:['## 资料对读']),g.text+'　['+g.title+']('+g.url+')']),
  ...readingRoutes(d).flatMap(g=>['## '+g.title,g.rows.map(row=>'- '+row.join(' → ')).join('\n')]),
  ...(children.length?['## 深研专题',...children.map(c=>'- [['+c.topic+']]　'+c.subtitle)]:[]),
@@ -174,9 +189,9 @@ export function layout(d:Sheet){
  const {lo,hi}=spectrum;
  const split=lo.length>0;
  const out=columns(hi,1),back=columns(lo,-1);
- center.x=22+Math.max(supply.width,back.width,d.catalog||!d.up.length?140:0)+center.w/2;
- const width=Math.ceil(center.x+center.w/2+Math.max(out.width,d.catalog||!d.down.length?185:0)+22);
- const height=Math.ceil(Math.max(lhs+(split?length(lo)+58:0),length(hi),center.h,320)+80);
+ center.x=22+Math.max(supply.width,back.width,d.catalog||!d.up.length&&!d.study?140:0)+center.w/2;
+ const width=Math.ceil(center.x+center.w/2+Math.max(out.width,d.catalog||!d.down.length&&!d.study?185:0)+22);
+ const height=Math.ceil(Math.max(lhs+(split?length(lo)+58:0),length(hi),center.h,d.study?150:320)+80);
  const midline=48+(height-64)/2;
  center.y=split?midline+(lhs-length(lo))/2:midline;
  supply.apply();out.apply();back.apply();
@@ -211,7 +226,10 @@ export function vector(d:Sheet,chart=layout(d),selected=-1,segment?:number[]){
  const text=(x:number,y:number,t:string,size:number,color:string,bold=450,align='start')=>`<text x="${x}" y="${y}" text-anchor="${align}" font-size="${size}" font-weight="${bold}" fill="${color}">${esc(t)}</text>`;
  let svg=`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}" font-family="${font}" role="img"><title>${esc(d.topic)}产业链</title><rect width="100%" height="100%" fill="#fff"/>`;
  const rule=(x1:number,y1:number,x2:number,y2:number,stroke='#dfe6ea')=>`<path d="M${x1},${y1} L${x2},${y2}" stroke="${stroke}" fill="none"/>`;
- if(compact){
+ if(d.study){
+  const name=measure(d.subtitle)*15+230<width?d.subtitle:'链段深研';
+  svg+=rule(20,47,width-20,47)+text(21,30,name,15,'#18384f',680)+text(width-22,30,'链段深研  /  '+d.study.owner.slice(0,12),13,'#09786d',600,'end')
+ }else if(compact){
   svg+=rule(24,47,width-24,47)+text(18,30,lhs?'上游来源':'起点',14,'#ac5329',650)+text(center.x,30,'品种路径',15,'#203c54',650,'middle')+text(width-18,30,d.down.length?'下游与应用':'终点',14,'#09786d',650,'end')
  }else if(d.contextual){
   svg+=rule(24,47,width-24,47)+text(18,30,d.up.length?'相关来源与用料':'',14,'#ac5329',650)+text(center.x,30,'工艺与应用',15,'#203c54',650,'middle')+text(width-18,30,d.down.length?'相关品种与去向':'',14,'#09786d',650,'end')

@@ -56,7 +56,11 @@ ipcMain.handle('atlas:model',async(event,cmd,data)=>{
    body:JSON.stringify({topic:data.study?data.title:data.topic,study:data.study,data:result,model})});
   if(r.status===422)return (await r.json()).message;
   if(!r.ok)throw Error('本地图文校验服务暂时不可用');
-  await r.body?.cancel();return ''
+  if(data.study){
+   const {depth}=await r.json();
+   if(depth?.issue)return {quality:depth.issue,score:depth.score}
+  }else await r.body?.cancel();
+  return ''
  })
 });
 ipcMain.handle('atlas:transfer-maps',async(event,action)=>{

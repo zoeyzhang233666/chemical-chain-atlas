@@ -191,3 +191,27 @@ dialog:has(.pn-full)>.lib-dialogtop,.pn-root:has(>.pn-full)>:not(.pn-stage){disp
 .pn-study-read span{font-size:12px;font-weight:600;color:var(--accent-color);display:flex;align-items:center}
 .pn-study-read small{line-height:1.65;color:var(--text-muted)}
 .pn-tools>b{min-width:0;max-width:32%;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+.pn-matrix{margin:24px 0 32px;border:1px solid var(--hairline);border-radius:12px;overflow:auto}
+.pn-matrix table{border-collapse:collapse;width:100%;text-align:left;font-size:14px;line-height:1.65;color:var(--text)}
+.pn-matrix td,.pn-matrix th{padding:12px 15px;vertical-align:top;min-width:9em;overflow-wrap:anywhere}
+.pn-matrix tr>*+*{border-left:1px solid var(--hairline)}
+.pn-matrix tbody tr>*{border-top:1px solid var(--hairline)}
+.pn-matrix th{font-weight:650}
+.pn-matrix thead{background:var(--surface-page);color:var(--chem-blue)}
+.pn-matrix tr>:first-child{min-width:6em;width:20%;color:var(--text-muted)}
+.pn-see,.pn-term-row,.pn-added{display:flex;flex-wrap:wrap;align-items:center;gap:7px;margin:12px 0;line-height:1.6;font-size:13px}
+.pn-see span,.pn-added span,.pn-term-row button{border-radius:6px;background:var(--surface-page);padding:4px 9px;overflow-wrap:anywhere}
+.pn-see a,.pn-see span,.pn-term-row button{color:var(--chem-blue)}
+.pn-term-row button{cursor:pointer;border:1px solid var(--hairline)}
+.pn-term-row button:hover,.pn-term-row button[aria-pressed=true]{background:var(--accent-softer);color:var(--accent-color);border-color:currentColor}
+.pn-plan{background:var(--surface-page);padding:14px 17px;border-radius:9px;display:grid;gap:5px;justify-items:start;font-size:14px}
+.pn-compose .pn-plan details{padding:4px 0;border-bottom:0;width:100%}
+.pn-plan details summary,.pn-plan small{font-size:13px;color:var(--text-muted)}
+.pn-plan details p{overflow:auto;max-height:250px;white-space:pre-wrap;overflow-wrap:anywhere;font-size:14px}
+.pn-docs.pn-local-study{max-height:256px;overflow:auto;padding-right:6px}
+.pn-study-nav .pn-compare-link{margin-left:auto;flex:none}
+.pn-compose .pn-decision{flex-wrap:wrap}
+.pn-compose .pn-decision strong{max-width:100%;overflow-wrap:anywhere}
+.pn-compose.pn-preview{max-width:1060px}
+.pn-preview>section,.pn-preview>.pn-matrix,.pn-preview>p,.pn-preview>h2{max-width:800px;margin-inline:auto}
+.pn-preview>section{margin-top:22px;line-height:1.85}

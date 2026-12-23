@@ -422,7 +422,7 @@ function AppShell() {
   }, [workspaceView, selectedProjectId, graphFocus, graphEntityScope, activeGraphEventFilter, graphEventPage, projectGraphStatus]);
 
   useEffect(() => {
-    if (!selectedProjectId || localStorage.getItem("sag:hypergraph:mode") === "2d") return;
+    if (!selectedProjectId) return;
     const loadRenderer = () => {
       void loadProjectGraph3D(workspaceView === "atlas").catch(() => { /* The graph shows a 2D fallback if the module fails. */ });
     };

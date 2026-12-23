@@ -1,3 +1,5 @@
+import {matchedEdition,researchTerms,studyPlan,type Depth} from '../../../src/library/depth';
+import {sectionRefs} from '../../../src/library/presentation';
 import {branchContext,studiesOf} from '../../../src/library/study';
 import {segments,type Study} from '../../../src/library/shared-paths';
 import {branchReading,crossSection,atlasMatch,sectorOf,withContext,contextOf,locations,entriesByKey} from '../../../src/library/handbook';
@@ -137,9 +139,23 @@ function BookExtracts({sheet,trace}:{sheet:Sheet;trace:Props['trace']}){
  return <section className="pn-facts"><h2>原书对照</h2>{rows.map((r,i)=><p key={i}>{r.before}<mark>{r.text}</mark>{r.after}…<br/>{cite(r.ref,trace)}</p>)}</section>
 }
 
+function Comparison({sheet}:{sheet:Sheet}){
+ const t=sheet.comparison;
+ if(!t)return null;
+ return <div className="pn-matrix"><table aria-label="关键差异">
+  <thead><tr>{t.columns.map((v,i)=><th key={i} scope="col">{v}</th>)}</tr></thead>
+  <tbody>{t.rows.map((row,i)=><tr key={i}><th scope="row">{row[0]}</th>{row.slice(1).map((v,j)=><td key={j}>{v}</td>)}</tr>)}</tbody>
+ </table></div>
+}
+function Byline({sheet,index,trace}:{sheet:Sheet;index:number;trace:Props['trace']}){
+ const refs=sectionRefs(sheet.sections[index],sheet);
+ return refs.length?<div className="pn-see">{refs.map(r=><span key={r.title}>{cite(r,trace)}</span>)}</div>:null
+}
 function Article({sheet,go,maps,search,trace,projectId,query}:{query:string;sheet:Sheet;go:Go;maps:Sheet[]}&Pick<Props,'trace'|'search'|'projectId'>){
  const related=relatives(sheet,maps);
  const sources=readingGuide(sheet),routes=readingRoutes(sheet);
+ const terms=useMemo(()=>sheet.study?researchTerms(sheet.study):[],[sheet]);
+ const [sourceTerm,sourcePick]=useState(terms[0]||query);
  function paragraphs(text:string){
   const parts:string[]=[];
   for(const sentence of text.split(/(?<=[。！？])/u)){
@@ -161,12 +177,12 @@ function Article({sheet,go,maps,search,trace,projectId,query}:{query:string;shee
  return <div className="pn-scroll"><div className="pn-article"><article>
   <span className="pn-eyebrow">{sheet.family}　/　产业链 Wiki</span>
   <h1>{sheet.study?sheet.subtitle:sheet.topic+'产业链'}</h1><p className="pn-lead">{link(sheet.summary)}</p>
-  {query!==sheet.topic&&<details className="pn-evidence"><summary>直接查阅“{query}”的原文与事件</summary><SourceList query={query} projectId={projectId} trace={trace}/></details>}
+  {query!==sheet.topic&&!sheet.study&&<details className="pn-evidence"><summary>直接查阅“{query}”的原文与事件</summary><SourceList query={query} projectId={projectId} trace={trace}/></details>}
   <figure className="pn-overview"><button aria-label="打开完整产业链" onClick={()=>go(sheet.topic,'chart')}><img alt={sheet.topic+'产业链全图'} src={'data:image/svg+xml;charset=utf-8,'+encodeURIComponent(vector(sheet))}/></button><figcaption>产业链全图　·　点图查看各分支</figcaption></figure>
   {studiesOf(sheet.topic,maps).map(m=><button key={m.topic} className="pn-study-read" onClick={()=>go(m.topic,'wiki')}>
    <span>链段深研　<ChevronRight size={14}/></span><strong>{m.subtitle}</strong><small>{m.summary}</small></button>)}
 
-  <OriginalFigures sheet={sheet} trace={trace}/>{sheet.sections.map((s,i)=><section id={'pn-sec-'+i} key={i}><h2>{s.title}</h2>{paragraphs(s.body)}</section>)}
+  <Comparison sheet={sheet}/><OriginalFigures sheet={sheet} trace={trace}/>{sheet.sections.map((s,i)=><section id={'pn-sec-'+i} key={i}><h2>{s.title}</h2>{paragraphs(s.body)}<Byline sheet={sheet} index={i} trace={trace}/></section>)}
   {!!routes.length&&<section id="pn-routes"><h2>按路线读图</h2>
    {routes.map(g=><div className="pn-route-table" key={g.title}>
     <h3>{g.title}</h3>
@@ -182,9 +198,12 @@ function Article({sheet,go,maps,search,trace,projectId,query}:{query:string;shee
   <BookExtracts sheet={sheet} trace={trace}/>
   <section className="pn-notes"><h3>资料与边界</h3>
   {sheet.sources.map((s,i)=><p key={i}>{s}</p>)}{sheet.references?.filter(s=>!s.support).map((s,i)=><p key={'ref'+i}><span>{s.url?'公开资料':s.asset?'书中原图':s.at?'相关段落':'关联事件'}　</span>{cite(s,trace)}</p>)}{sheet.model&&<p>由 {sheet.model} 辅助编写，请核对关键环节。</p>}</section>
-  {query===sheet.topic&&<details className="pn-evidence"><summary>在书库和 SAG 中继续阅读“{query}”</summary><SourceList query={query} projectId={projectId} trace={trace}/></details>}
+  {sheet.study?<details className="pn-evidence"><summary>沿分支查原书和 SAG 事件</summary>
+   <div className="pn-term-row">{terms.map(v=><button key={v} aria-pressed={v===sourceTerm} onClick={()=>sourcePick(v)}>{v}</button>)}</div>
+   <SourceList key={sourceTerm} query={sourceTerm} projectId={projectId} trace={trace}/>
+  </details>:query===sheet.topic&&<details className="pn-evidence"><summary>在书库和 SAG 中继续阅读“{query}”</summary><SourceList query={query} projectId={projectId} trace={trace}/></details>}
  </article>
- <aside><h3>本篇导读</h3>{sheet.sections.map((s,i)=><button key={i} onClick={e=>e.currentTarget.closest('.pn-article')?.querySelector('#pn-sec-'+i)?.scrollIntoView({block:'start',behavior:'smooth'})}>{s.title}</button>)}
+ <aside><h3>本篇导读</h3>{sheet.comparison&&<button onClick={e=>e.currentTarget.closest('.pn-article')?.querySelector('.pn-matrix')?.scrollIntoView({block:'start'})}>关键差异对照</button>}{sheet.sections.map((s,i)=><button key={i} onClick={e=>e.currentTarget.closest('.pn-article')?.querySelector('#pn-sec-'+i)?.scrollIntoView({block:'start',behavior:'smooth'})}>{s.title}</button>)}
   {!!routes.length&&<button onClick={e=>e.currentTarget.closest('.pn-article')?.querySelector('#pn-routes')?.scrollIntoView({block:'start'})}>按路线读图</button>}
   {!!sources.length&&<button onClick={e=>e.currentTarget.closest('.pn-article')?.querySelector('#pn-docrefs')?.scrollIntoView({block:'start'})}>资料对读</button>}
   {related.length>0&&<><h3>关联专题</h3><div className="lib-row">{related.map(m=><button key={m.topic} className="lib-action" onClick={()=>go(m.topic,'wiki')}>{m.topic}</button>)}</div></>}
@@ -193,7 +212,7 @@ function Article({sheet,go,maps,search,trace,projectId,query}:{query:string;shee
 }
 // Keep the clock in a small component. Repainting the evidence list on every token is unnecessary.
 const stages:Record<string,[string,number]>={
- stopping:['正在停止，保留已选资料',98],prepare:['整理所选原书、事件与资料',3],search:['查找公开资料并核对品名',7],
+ deepen:['正在补充支路与研究细节',94],stopping:['正在停止，保留已选资料',98],prepare:['整理所选原书、事件与资料',3],search:['查找公开资料并核对品名',7],
  waiting:['已发出请求，等待模型响应',12],compatible:['切换兼容格式',13],analyze:['模型正在分析材料',18],
  summary:['撰写导读',29],up:['梳理原料与上游工艺',38],down:['展开下游产品和应用',52],
  wiki:['编写产业链 Wiki',74],validate:['校验图文与路径',93],repair:['补全图文并重新校验',94],
@@ -210,9 +229,9 @@ function GenerationProgress({info,started,stop,estimate}:{info:GenerationUpdate;
   ['up','summary','down','wiki'].includes(info.phase)?Math.min(info.phase==='wiki'?16:7,Math.floor(info.chars/240)):0;
  const percent=info.repair?Math.min(97,94+Math.floor(base/28)):base+drift;
  const remaining=Math.round(Math.max(approx-seconds,approx*(100-percent)/100*.55));
- const hint=base>=98?'即将完成':info.repair?'正在自动修复，请稍候':seconds>approx*1.3?'用时超过估计，仍在等待响应':remaining>=60?'预计还需约 '+Math.ceil(remaining/30)*.5+' 分钟':'预计还需约 '+Math.ceil(remaining/5)*5+' 秒';
+ const hint=base>=98?'即将完成':info.repair?'正在补写，请稍候':seconds>approx*1.3?'用时超过估计，仍在等待响应':remaining>=60?'预计还需约 '+Math.ceil(remaining/30)*.5+' 分钟':'预计还需约 '+Math.ceil(remaining/5)*5+' 秒';
  return <div className="pn-progress" role="status">
-  <div className="lib-row"><b>{info.repair&&info.phase!=='repair'?'自动修复 · ':''}{label}</b>
+  <div className="lib-row"><b>{info.repair&&!['repair','deepen'].includes(info.phase)?'补写 · ':''}{label}</b>
    <span className="lib-grow"/><strong>{percent}%</strong>
    {base<98&&<button className="lib-btn" type="button" onClick={stop}>停止生成</button>}</div>
   <progress value={percent} max={100} aria-label="图文生成进度"/>
@@ -257,15 +276,75 @@ function groupOf(x:Material){
  if(/^(OpenAlex|OSTI|Crossref|Europe PMC|DataCite|OpenAIRE)/.test(title))return categories[5];
  return categories[2]
 }
-function Compose({topic,prior,finish,trace,projectId,study,title=topic}:{topic:string;study?:Study;title?:string;prior?:Sheet;finish:(s:string)=>void}&Pick<Props,'trace'|'projectId'>){
- const [has,ready]=useState(false),[notes,type]=useState(study?.mode?'比较所选产品的共用原料、工艺分流、替代与互补、买方交集。说明有证据的实际传导和不能确认的联系。':study?'沿选中链段深入展开，解释中间产品、加工环节、共用原料、分支去向及终端采购需求如何传导。':''),[usePrior,include]=useState(!!prior);
+// Retrieval is per branch, bounded and local. No automatic sharing of private passages.
+function BranchMaterials({terms,projectId,trace,choose}:{terms:string[];choose:(m:Material)=>ReactNode}&Pick<Props,'projectId'|'trace'>){
+ const [rows,setRows]=useState<Material[]>([]),[loading,setLoading]=useState(false);
+ const [filter,setFilter]=useState('');
+ const queries=useMemo(()=>filter?[filter]:terms.slice(0,5),[filter,terms]);
+ useEffect(()=>{
+  let live=true;
+  setLoading(true);setRows([]);
+  const load=async()=>{
+   const seen=new Set<string>();
+   const found:Material[]=[];
+   for(const query of queries){
+    if(!live)return;
+    const [book,sag]=await Promise.allSettled([api('search',{query,balanced:true,limit:10}),api('candidates',{query,projectId,compact:true})]);
+    const candidates:Material[]=[];
+    if(book.status==='fulfilled')for(const h of book.value.rows){
+     candidates.push({title:h.title+' · '+h.chapter,at:{book:h.book,seq:h.seq,lo:h.lo,hi:h.hi},
+      text:(h.before+h.match+h.after).replace(/\s+/g,' ').trim(),via:query})
+    }
+    if(sag.status==='fulfilled')for(const h of sag.value.rows.slice(0,10)){
+     candidates.push({title:h.document+' · '+h.title,event:h.event,text:h.excerpt,via:query})
+    }
+    const rank=(v:Material)=>terms.slice(0,12).reduce((n,t)=>n+Number((v.title+v.text).includes(t))*3,0)+
+     Number(/馏分|工艺|制得|原料|转化|用于|性能|指标|牌号|规格|调合|加工|采购/.test(v.text));
+    let books=0,events=0;
+    const batch:Material[]=[];
+    for(const c of candidates.sort((a,b)=>rank(b)-rank(a))){
+     if(seen.has(citationKey(c))||seen.has(c.title)||seen.has(c.text))continue;
+     if(c.at?books>=(filter?5:2):events>=(filter?4:1))continue;
+     c.at?books++:events++;seen.add(citationKey(c));seen.add(c.title);seen.add(c.text);
+     batch.push(c)
+    }
+    if(!live)return;
+    await Promise.all(batch.map(async m=>{
+     if(!m.at)return;
+     try{const p=await api('passage',{...m.at,context:240});
+      if(p.text)m.text=(p.before+p.text+p.after).replace(/\s+/g,' ').trim()
+     }catch{/* use the indexed context */}
+    }));
+    if(!live)return;
+    // A shared process like hydrotreating can occur in unrelated books.
+    // In the combined view only show process hits with another branch name in context.
+    const process=terms.length>1&&/^(加氢精制|加氢|精制|精馏|水解|聚合|常压蒸馏|蒸馏|合成|水处理|氧化|提纯|分离|过滤|结晶|调合|混合)$/.test(query);
+    found.push(...batch.filter(m=>filter||!process||terms.some(t=>t!==query&&(m.title+m.text).includes(t))));
+    setRows([...found])
+   }
+   if(live)setLoading(false)
+  };
+  void load();
+  return()=>{live=false}
+ },[queries,projectId,terms]);
+ return <>
+  <div className="pn-term-row">{['',...terms].map(t=><button key={t} aria-pressed={filter===t} onClick={()=>setFilter(t)}>{t||'分支优选'}</button>)}</div>
+  <div className="pn-docs pn-local-study">{rows.map(c=><div key={citationKey(c)}>{choose(c)}<div><b>{c.via} · {c.event?'SAG':'原书'}</b>　{cite(c,trace)}<p>{c.text}</p></div></div>)}</div>
+  {loading?<small>正在查找各分支的出处…</small>:!rows.length&&<small>这些关键词暂未找到本机出处。</small>}
+ </>
+}
+function Compose({topic,prior,finish,trace,projectId,study,title=topic,go}:{go:Go;topic:string;study?:Study;title?:string;prior?:Sheet;finish:(s:string)=>void}&Pick<Props,'trace'|'projectId'>){
+ const plan=useMemo(()=>study?studyPlan(study):undefined,[study]);
+ const [usePublic,usePlan]=useState(true);
+ const [has,ready]=useState(false),[notes,type]=useState(study?'深入到具体工艺、中间品、可交易的牌号和直接买方。比较质量指标、替代路线与瓶颈，沿一个下游需求变化倒推实际采购机会。':''),[usePrior,include]=useState(!!prior);
  const [web,show]=useState<Material[]>([]),[busy,run]=useState(false),[error,say]=useState(''),[hint,tell]=useState(''),[loading,wait]=useState(false);
 
  const [aiSearch,enableAI]=useState(false);
  const [searched,setSearched]=useState('');
  const lookup=useRef('');
  const [picked,toggle]=useState<Material[]>([]);
- const [term,keyword]=useState(topic),[auto,retrieve]=useState(false),[cn,region]=useState(false);
+ const [term,keyword]=useState(plan?.terms[0]||topic),[auto,retrieve]=useState(false),[cn,region]=useState(false);
+ const batchTerms=plan&&auto?plan.terms.filter(t=>t!==term&&t!==topic).slice(0,1):[];
  const pinned=useMemo<Material[]>(()=>officialNotes(term.trim()).map(({title,url,text})=>({title,url,text})),[term]);
  const [pageIndex,flip]=useState(0);
  const [category,filterGroup]=useState('');
@@ -276,7 +355,7 @@ function Compose({topic,prior,finish,trace,projectId,study,title=topic}:{topic:s
    .sort((a,b)=>categories.indexOf(groupOf(a))-categories.indexOf(groupOf(b)));
  const visible=catalogue.slice(pageIndex*pageSize,(pageIndex+1)*pageSize);
  const pages=Math.ceil(catalogue.length/pageSize);
- const [preview,review]=useState<{draft:Sheet;body:any}>();
+ const [preview,review]=useState<{draft:Sheet;body:any;depth?:Depth}>();
  const state=useRef(true);
  const job=useRef<{id:string;start:number;estimate:number;stopped:boolean}|undefined>(undefined);
  const [info,update]=useState<GenerationUpdate>();
@@ -310,7 +389,7 @@ function Compose({topic,prior,finish,trace,projectId,study,title=topic}:{topic:s
   return()=>{state.current=false;cleanup?.();stop()}
  },[]);
  const selected=(item:Material)=><input aria-label={'采用 '+item.title} type="checkbox" disabled={busy} checked={picked.some(m=>sameMaterial(m,item))} onChange={e=>toggle(e.target.checked?[...picked,item]:picked.filter(x=>!sameMaterial(item,x)))}/>;
- const join=(list:Material[])=>[notes.trim(),...list.map(m=>m.title+'\n'+m.text)].filter(Boolean).join('\n\n');
+ const join=(list:Material[])=>[notes.trim(),...list.map((m,i)=>(study?'材料 '+(i+1)+'　':'')+m.title+'\n'+m.text)].filter(Boolean).join('\n\n');
  const material=join(picked);
  async function online(forGeneration=false,append=false,again=false){
   const saved=cache.current;
@@ -371,54 +450,77 @@ function Compose({topic,prior,finish,trace,projectId,study,title=topic}:{topic:s
   run(true);say('');step(auto?'search':'prepare');machine?.libraryBusy?.(true);
   requestAnimationFrame(()=>document.querySelector('.pn-progress')?.scrollIntoView({block:'nearest'}));
   try{
-   const extra=auto?await online(true):[];
+   const [extra,...branches]=auto?await Promise.all([online(true),...batchTerms.map(async v=>{
+    const c=chemistry.find(x=>norm(x.name)===norm(identity(v)));
+    const out=await model('online',{term:v,english:c?.english,cas:c?.cas,focus,translation,domestic:cn,page:1}).catch(()=>null);
+    return [...officialNotes(v).map(({title,url,text})=>({title,url,text,curated:true})),...(out?.items||[])].map((m:Material)=>({...m,via:v}))
+   })]):[[]];
    if(!state.current||task.stopped)throw Error('已停止生成，要求和选材均保留。');
    const selected=[...picked];
    if(auto){
-    const official=[...pinned,...extra].filter(i=>!i.linkOnly&&!i.alternative&&!i.cachedAt&&!i.related&&i.url&&!i.url.includes('wikipedia.org/')&&!i.url.includes('cninfo.com.cn/'));
+    const groups:Material[][]=[[...pinned,...extra],...branches];
+    const official=groups.flatMap(arr=>arr.map((m,index)=>({m,index}))).sort((a,b)=>a.index-b.index)
+      .map(x=>x.m).filter(i=>!i.linkOnly&&!i.alternative&&!i.cachedAt&&!i.related&&i.url&&(study||!i.url.includes('wikipedia.org/'))&&!i.url.includes('cninfo.com.cn/'));
     const seen=new Set(selected.map(i=>i.url));
     let count=0;
     for(const item of official){
      if(count>=4||seen.has(item.url)||join([...selected,item]).length>12000)continue;
      // Prefer exact chemical matches, not incidental terms in broad academic abstracts.
-     const c=chemistry.find(x=>norm(x.name)===norm(identity(term)));
-     const words=[term,english,c?.english,c?.cas,...(term===topic?prior?.aliases||[]:[])].filter(x=>x&&x.length>2);
-     if(!pinned.includes(item as typeof pinned[number])&&!item.title.startsWith('PubChem')&&
-      ![term,...words].some(x=>x&&norm(item.title+' '+item.text).includes(norm(x))))continue;
+     const name=item.via||term;
+     const c=chemistry.find(x=>norm(x.name)===norm(identity(name)));
+     const words=[name===term?english:'',c?.english,c?.cas,...(name===topic?prior?.aliases||[]:[])].filter(x=>x&&x.length>2);
+     if(!item.curated&&!pinned.includes(item as typeof pinned[number])&&!item.title.startsWith('PubChem')&&
+      ![name,...words].some(x=>x&&norm(item.title+' '+item.text).includes(norm(x))))continue;
      seen.add(item.url);selected.push(item);count++
     }
     toggle(selected);
     if(!selected.some(s=>s.url))throw Error('没有匹配的公开资料。请换词、手动勾选，或取消生成前检索后再试。本次未调用模型。')
    }
-   const previous=usePrior&&prior?{relations:prior.relations,summary:prior.summary,sections:prior.sections,up:prior.up,down:prior.down}:undefined;
+   const previous=usePrior&&prior?{relations:prior.relations,summary:prior.summary,sections:prior.sections,comparison:prior.comparison,up:prior.up,down:prior.down}:undefined;
    step('waiting');
-   const {data,model:name,repaired}=await model('generate',{id:task.id,topic,title,study,material:join(selected),previous});
+   const {data,model:name,repaired}=await model('generate',{id:task.id,topic,title,study,research:usePublic?plan?.text:undefined,material:join(selected),previous});
    if(!state.current||task.stopped)throw Error('已停止生成，要求和选材均保留。');
    step(prior||study?'preview':'save');
    if(!repaired)try{localStorage.setItem(lengthKey,String(Math.ceil((Date.now()-task.start)/1000)))}catch{/* optional timing only */}
    const sources:string[]=[];
    const refs=[...selected.map(({text,...item})=>({...item,title:item.title.replace(/[<>`\n\r\t]/g,' ').replace(/\[\[|!\[|\]\(/g,' ').trim().slice(0,172)})),...(usePrior?prior?.references||[]:[])];
+   if(study&&usePublic&&plan?.text){
+    sources.push('内置专题对照　'+plan.topics.join('、').slice(0,190));
+    if(plan.edition)refs.push(...(plan.edition.references||[]).filter(x=>x.url))
+   }
+   if(study&&Array.isArray(data.sections))for(const section of data.sections){
+    if(!Array.isArray(section.evidence))continue;
+    const seen=new Set(section.evidence.filter((i:any)=>Number.isInteger(i)&&i>0&&i<=selected.length)
+     .map((i:number)=>refs[i-1].title).filter(Boolean));
+    if(seen.size)section.see=[...seen].slice(0,4);
+    delete section.evidence
+   }
    const references=refs.filter((r,i)=>r.title&&refs.findIndex(x=>x.title===r.title)===i).slice(0,25);
    if(usePrior&&prior)sources.unshift('参考上版《'+prior.topic+'产业链》');
    if(study)sources.push('选取自《'+study.owner+'》的原图路径，新增内容请结合资料核对。');
    if(!study&&notes.trim())sources.push('编写时使用了手动补充的资料。');
    const body={topic:title,study,data,model:name,sources,references};
    if(prior||study){
-    const {map}=await api('maps/preview',body);
-    review({draft:map,body})
+    const {map,depth}=await api('maps/preview',body);
+    review({draft:map,body,depth})
    }else await save(body)
   }catch(e){say(reason(e))}finally{job.current=undefined;update(undefined);run(false);machine?.libraryBusy?.(false)}
  }
  if(preview)return <div key="preview" className="pn-scroll"><div className="pn-compose pn-preview">
-  <div className="lib-row pn-decision"><strong>{study?'深研':'修订'}预览 · {title}</strong><span className="lib-grow"/>
+  <div className="lib-row pn-decision"><strong>{preview.depth?.issue?'待展开的草稿':study?'深研预览':'修订预览'} · {title}</strong><span className="lib-grow"/>
    <button className="lib-btn" disabled={busy} onClick={()=>{review(undefined);say('')}}>继续修改</button>
    <button className="lib-btn" disabled={busy} onClick={()=>finish(prior?.topic||study?.owner||topic)}>保留原版</button>
-   <button className="lib-btn hot" disabled={busy} onClick={accept}>{study&&!prior?'保存到原图的深研专题':'满意，保存新版'}</button></div>
+   {!preview.depth?.issue&&<button className="lib-btn hot" disabled={busy} onClick={accept}>{study&&!prior?'保存到原图的深研专题':'满意，保存新版'}</button>}</div>
+  {preview.depth?.issue&&<div role="alert"><strong>尚未保存</strong><p>{preview.depth.issue}</p>
+   {plan?.edition&&<button className="lib-btn" onClick={()=>go(plan.edition!.topic,'wiki')}>阅读内置深研 · {plan.edition.topic}</button>}</div>}
+  {!!preview.depth?.added.length&&<div className="pn-added"><strong>相对原图选区新增</strong>
+   {preview.depth.added.slice(0,16).map(n=><span key={n}>{n}</span>)}</div>}
   {error&&<p role="alert">{error}</p>}
   {prior&&<details><summary>对照当前版</summary>{prior&&<><img alt="当前链图" src={'data:image/svg+xml;charset=utf-8,'+encodeURIComponent(vector(prior))}/><p>{prior.summary}</p>{prior.sections.map((s,i)=><p key={i}>{s.body}</p>)}</>}</details>}
   <img alt="修订链图" src={'data:image/svg+xml;charset=utf-8,'+encodeURIComponent(vector(preview.draft))}/>
   <h2>{study?preview.draft.subtitle:title+'产业链'}</h2><p>{preview.draft.summary}</p>
-  {preview.draft.sections.map((s,i)=><section key={i}><h3>{s.title}</h3><p>{s.body}</p></section>)}
+  <Comparison sheet={preview.draft}/>
+  {preview.draft.sections.map((s,i)=><section key={i}><h3>{s.title}</h3><p>{s.body}</p><Byline sheet={preview.draft} index={i} trace={trace}/></section>)}
   {preview.draft.references?.map((r,i)=><p key={i}>{cite(r,trace)}</p>)}
  </div></div>;
  return <div className="pn-scroll"><div className="pn-compose" aria-busy={busy}>
@@ -427,15 +529,27 @@ function Compose({topic,prior,finish,trace,projectId,study,title=topic}:{topic:s
   <p>{prior?'先预览修订，满意后保存。可在图文版本中恢复旧版。':study?'预览确认后保存在《'+study.owner+'》的「深研专题」中，原图保持不变。':'生成后自动存入本机的「我的专题」，关闭后可直接重开。'}</p>
   {prior&&<label><input type="checkbox" checked={usePrior} disabled={busy} onChange={e=>include(e.target.checked)}/> 加入现有图文，保留原版本</label>}
   <textarea value={notes} disabled={busy||loading} onChange={e=>type(e.target.value)} maxLength={4300} rows={3} placeholder="例如，关注华东市场，沿原料和配方追到胶带厂。也可粘贴公开资料摘录。"/>
-  <details><summary>选择原书段落和 SAG 事件</summary><SourceList query={topic} trace={trace} projectId={projectId} choose={selected}/></details>
+  {plan?.text&&<div className="pn-plan">
+   <label><input type="checkbox" disabled={busy} checked={usePublic} onChange={e=>usePlan(e.target.checked)}/> 参考内置专题的相关路径和行业解读</label>
+   <small>{plan.topics.join('　·　')}</small>
+   {plan.edition&&<button className="lib-action" disabled={busy} onClick={()=>go(plan.edition!.topic,'wiki')}>直接阅读 · {plan.edition.subtitle}</button>}
+   <details><summary>查看将采用的公开资料</summary><p>{plan.text}</p></details>
+  </div>}
+  <details open={!!study}><summary>选择原书段落和 SAG 事件</summary>
+   {plan?<><small>只发送已勾选的段落和事件。切换品种保留勾选。</small>
+    <BranchMaterials terms={plan.terms} projectId={projectId} trace={trace} choose={selected}/>
+    {picked.filter(r=>!r.url).map(m=><label key={citationKey(m)} className="lib-row">{selected(m)} {m.title}</label>)}</>
+   :<SourceList query={topic} trace={trace} projectId={projectId} choose={selected}/>}</details>
   <details open className="pn-web"><summary>查找公开资料</summary>
-    <p>从要求中提取方向词，可直接修改。检索只发下方关键词和对应译名。</p>
+    {plan&&<div className="pn-term-row">{plan.terms.map(t=><button key={t} disabled={busy||loading} aria-pressed={term===t} onClick={()=>keyword(t)}>{t}</button>)}</div>}
+    <p>检索使用这里的品名、方向及对应译名。可以修改方向词。</p>
     <div className="lib-row"><input className="lib-grow" aria-label="公开资料关键词" value={term} maxLength={96} disabled={busy||loading} onChange={e=>keyword(e.target.value)}/>
     <input aria-label="检索方向" placeholder="检索方向，如 涂料 裂解" maxLength={64} value={focus} disabled={busy||loading} onChange={e=>customize(e.target.value)}/>
     {custom!==undefined&&<button className="lib-action" disabled={busy||loading} onClick={()=>customize(undefined)}>恢复自动</button>}
     <button className="lib-btn" onClick={()=>online()} disabled={loading||busy||!term.trim()}><Globe2 size={15}/>{loading?'正在查找…':'联网查找'}</button></div>
     {!cn&&<small>国际检索　{english||term} {translation}</small>}
     <div className="pn-choices"><label><input type="checkbox" checked={auto} disabled={busy} onChange={e=>retrieve(e.target.checked)}/> 生成前检索并采用最多 4 条匹配资料</label>
+     {batchTerms.length>0&&<small>同时检索「{batchTerms.join('、')}」，附加分支使用免费检索。</small>}
      <label><input type="checkbox" checked={aiSearch} disabled={!has||busy||loading} onChange={e=>{enableAI(e.target.checked);cache.current=undefined}}/> AI 选词与自动换词（按模型计费）</label>
      <label><input type="checkbox" checked={cn} disabled={busy||loading} onChange={e=>{region(e.target.checked);show([]);tell('');toggle(a=>a.filter(x=>!x.url||pinned.some(p=>p.url===x.url)))}}/> 仅用国内来源</label>
     </div>
@@ -482,7 +596,7 @@ function Compose({topic,prior,finish,trace,projectId,study,title=topic}:{topic:s
   </details>
   <fieldset disabled={busy}><ModelSettings ready={ready}/></fieldset>
   <div className="pn-generate"><div><small>调用 APIHub 时会发送品名、要求、已选资料及勾选的旧版图文{picked.length?'（已选 '+picked.length+' 条）':''}。</small>
-  <small>{has?'AI 结果请核对。图文格式异常时最多自动补写一次，可能产生额外费用。':'填入密钥并保存设置后即可生成。'}</small></div>
+  <small>{has?'AI 结果请核对。内容未展开或图文格式异常时，最多自动补写一次，可能产生额外费用。':'填入密钥并保存设置后即可生成。'}</small></div>
   <button className="lib-btn hot" disabled={busy||loading||!has||topic.length>48||material.length>12000} onClick={generate}><Sparkles size={16}/>{busy?'生成中…':'生成链图与 Wiki'}</button></div>
   {busy&&info&&job.current&&<GenerationProgress info={info} started={job.current.start} estimate={job.current.estimate} stop={stop}/>}
   {(error||topic.length>48||material.length>12000)&&<p role="alert">{error||(topic.length>48?'请在顶部改用简短品名。':'选中的资料过长，请减少摘录。')}</p>}
@@ -705,7 +819,7 @@ export function Panorama({initial,nodeKey,search,trace,projectId}:Props){
  const go:Go=(q,mode='auto')=>{
   if(!q.trim())return;
   investigate(undefined);
-  if(norm(q)!==norm(term))remember(b=>[...b,{q:term,page:view,key}]);
+  if(norm(q)!==norm(term))remember(b=>[...b,{q:term,page:investigation?'chart':view,key}]);
   if(norm(q)!==norm(term))setKey(undefined);type(q.trim());open(q.trim());pick(0);tab(mode);say('')
  };
  useEffect(()=>{
@@ -738,7 +852,8 @@ export function Panorama({initial,nodeKey,search,trace,projectId}:Props){
   return name
  },[investigation,maps,prior,composeTopic]);
  const children=useMemo(()=>sheet?studiesOf(sheet.topic,maps):[],[sheet?.topic,maps]);
- const group=(m:Sheet)=>m.study?'我的深研':m.model?'我的专题':m.family;
+ const otherEdition=sheet?.study?matchedEdition(sheet.study):undefined;
+ const group=(m:Sheet)=>m.study&&m.model?'我的深研':m.model?'我的专题':m.family;
  const mode=(target:Page,label:string,icon:ReactNode)=><button className="lib-btn" aria-pressed={target===page} onClick={()=>{investigate(undefined);tab(target)}}>{icon}{label}</button>;
  return <div className="pn-root">
   <div className="pn-bar">
@@ -780,6 +895,7 @@ export function Panorama({initial,nodeKey,search,trace,projectId}:Props){
   {sheet?.study&&page!=='compose'&&<div className="pn-in pn-study-nav">
    <button onClick={()=>go(sheet.study!.owner,'chart')}><ChevronLeft size={14}/>原图 · {sheet.study.owner}</button>
    <span>{sheet.study.path.join(sheet.study.mode?'、':' → ')}</span>
+   {otherEdition&&otherEdition.topic!==sheet.topic&&<button className="pn-compare-link" onClick={()=>go(otherEdition.topic,page==='wiki'?'wiki':'chart')}>对照深研 · {otherEdition.topic}<ChevronRight size={14}/></button>}
   </div>}
   {sheet&&page!=='compose'&&page!=='history'&&(key||!direct)&&<div className="pn-in pn-locate">
    <strong>{direct?'专题':focus?.contextual?'工艺与应用':focus?'品种与用途':'分支定位'}</strong>
@@ -792,7 +908,7 @@ export function Panorama({initial,nodeKey,search,trace,projectId}:Props){
   </div>}
   {info.mode==='sector'&&['chart','wiki'].includes(page)&&<FocusEvidence key={term+key} query={term} node={key} projectId={projectId} trace={trace}/>}
   {error&&<p role="alert">{error}</p>}
-  {page==='compose'?<Compose key={title} topic={composeTopic} title={title} study={study} prior={prior} finish={finish} trace={trace} projectId={projectId}/>:sheet&&(
+  {page==='compose'?<Compose go={go} key={title} topic={composeTopic} title={title} study={study} prior={prior} finish={finish} trace={trace} projectId={projectId}/>:sheet&&(
    page==='links'&&cross?.card?<Picture research={s=>{investigate({...s,owner:sheet.topic});tab('compose')}} key={'links'+term} sheet={cross.card} maps={maps} go={go} focus={term} search={search} trace={trace} projectId={projectId}/>:
    page==='wiki'?<Article query={term} key={sheet.topic+term} sheet={reading!} go={go} maps={maps} trace={trace} search={search} projectId={projectId}/>:
    page==='history'?<Versions d={sheet} finish={finish}/>:<Picture research={s=>{investigate(s);tab('compose')}} key={term+sheet.topic+(sheet.revision||'')} sheet={sheet} maps={maps} focus={sheet===focus?undefined:part?.label} go={go} search={search} trace={trace} projectId={projectId}/>

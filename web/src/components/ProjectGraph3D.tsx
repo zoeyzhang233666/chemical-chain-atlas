@@ -1,6 +1,7 @@
 // Orbital layout, appearance and interaction adapted from SAG-main-V2
 // orbital-graph-3d.tsx (ec26707), MIT. See universe/LICENSE.
 import * as React from "react";
+import { facing, nextSpot, placeTag, type Box } from "./universe/orbital-tour";
 import * as THREE from "three";
 import { Globe2, Orbit, RotateCcw } from "lucide-react";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
@@ -950,6 +951,7 @@ export default function ProjectGraph3D(props: Props) {
     labelRenderer.domElement.append(...[...nodes.values()].map(({ label }) => label.element));
 
     const sharedPulseMaterial = new THREE.SpriteMaterial({
+      depthTest: false,
       map: pulseTexture,
       transparent: true,
       opacity: 0.95,
@@ -985,7 +987,7 @@ export default function ProjectGraph3D(props: Props) {
       const pulse = new THREE.Sprite(sharedPulseMaterial);
       pulse.scale.set(10, 10, 1);
       pulse.visible = false;
-      pulse.renderOrder = 5;
+      pulse.renderOrder = 8;
       scene.add(pulse);
       edges.push({
         eventId,
@@ -1012,10 +1014,10 @@ export default function ProjectGraph3D(props: Props) {
       const geometry = new THREE.BufferGeometry();
       geometry.setAttribute("position", positions);
       geometry.setAttribute("color", colors);
-      const material = new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity, depthWrite: false });
+      const material = new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity, depthWrite: false, depthTest: !dynamic });
       const lines = new THREE.LineSegments(geometry, material);
       lines.frustumCulled = false;
-      lines.renderOrder = 1;
+      lines.renderOrder = dynamic ? 7 : 1;
       scene.add(lines);
       return { geometry, material, positions, colors };
     };
@@ -1028,20 +1030,31 @@ export default function ProjectGraph3D(props: Props) {
     let previousSelection: string | null = null;
     let pulseUntil = 0;
     let requestRender = () => {};
+    const eventNodes = [...nodes.values()].filter(n => n.kind === "event");
+    let tourId: string | null = null;
+    let turn = 0, switchAt = 0;
+    const recent: string[] = [];
+    const projected = new THREE.Vector3();
+    const visibleSatellite = (id: string) => {
+      const n = nodes.get(id);
+      if (!n) return false;
+      projected.copy(n.position).project(camera);
+      return Math.abs(projected.x) < .95 && Math.abs(projected.y) < .87 && projected.z < 1 &&
+        n.position.dot(camera.position) > 0;
+    };
+    let labelled: OrbitalSceneNode[] = [];
     const updateFocus = () => {
-      const focusId = selectedId ?? hoveredId;
-      if (selectedId !== previousSelection) {
-        previousSelection = selectedId;
-        pulseUntil = selectedId ? performance.now() + 360 : 0;
+      const manual = selectedId ?? hoveredId;
+      const focusId = manual ?? tourId;
+      if (focusId !== previousSelection) {
+        previousSelection = focusId;
+        pulseUntil = focusId ? performance.now() + (manual ? 650 : 2850) : 0;
       }
-      const selectedNodes = new Set(
-        selectedId ? [selectedId, ...(adjacency.get(selectedId) ?? [])] : [],
-      );
-      const visibleLabels = new Set(
-        focusId ? [focusId, ...(adjacency.get(focusId) ?? [])].slice(0, labelLimit)
-          : [...nodes.values()].filter((node) => node.kind === "event" && node.position.z > 0)
-            .slice(0, 3).map((node) => node.id),
-      );
+      const peers = focusId ? [...new Set(adjacency.get(focusId))] : [];
+      const shown = manual ? peers : peers.filter(visibleSatellite);
+      const visibleLabels = new Set(focusId ? [focusId, ...shown].slice(0, manual ? labelLimit : Math.min(6, labelLimit)) : []);
+      const selectedNodes = new Set(manual ? [manual, ...peers] : visibleLabels);
+      labelled = [...visibleLabels].map(id => nodes.get(id)!).filter(Boolean);
 
       nodes.forEach((node) => {
         const selectedNeighborhood = !selectedId || selectedNodes.has(node.id);
@@ -1073,7 +1086,8 @@ export default function ProjectGraph3D(props: Props) {
 
       let highlighted = 0;
       edges.forEach((edge) => {
-        const connected = edge.eventId === focusId || edge.entityId === focusId;
+        const connected = (edge.eventId === focusId || edge.entityId === focusId)
+          && (!!manual || visibleLabels.has(edge.entityId));
         if (connected) {
           focusedEdges.positions.array.set(edge.positions, highlighted * edgeFloats);
           focusedEdges.colors.array.set(edge.colors, highlighted * edgeFloats);
@@ -1082,7 +1096,7 @@ export default function ProjectGraph3D(props: Props) {
         edge.pulse.visible = connected && pulseUntil > 0;
       });
       backgroundEdges.material.opacity = selectedId ? 0.012 : BASE_EDGE_OPACITY;
-      focusedEdges.material.opacity = selectedId ? 0.78 : 0.63;
+      focusedEdges.material.opacity = selectedId ? 0.78 : 0.68;
       focusedEdges.geometry.setDrawRange(0, highlighted * edgeSegments * 2);
       if (highlighted) {
         focusedEdges.positions.needsUpdate = true;
@@ -1155,12 +1169,19 @@ export default function ProjectGraph3D(props: Props) {
     const selectNode = (id: string) => {
       callbacks.current.onSelect(id.slice(id.indexOf(":") + 1));
     };
+    const releasePointer = () => {
+      pointerDown = null;
+      hoveredId = null;
+      switchAt = 0;
+      updateFocus();
+    };
     const onPointerUp = (event: PointerEvent) => {
       if (!pointerDown || Math.hypot(event.clientX - pointerDown.x, event.clientY - pointerDown.y) > 5) {
-        pointerDown = null;
+        releasePointer();
         return;
       }
       pointerDown = null;
+      requestRender();
       const id = raycastNode(event);
       if (!id) {
         callbacks.current.onClear();
@@ -1202,6 +1223,7 @@ export default function ProjectGraph3D(props: Props) {
     renderer.domElement.addEventListener("pointerleave", onPointerLeave);
     renderer.domElement.addEventListener("pointerdown", onPointerDown);
     renderer.domElement.addEventListener("pointerup", onPointerUp);
+    renderer.domElement.addEventListener("pointercancel", releasePointer);
     renderer.domElement.addEventListener("keydown", onKeyDown);
     renderer.domElement.addEventListener("blur", onBlur);
 
@@ -1224,6 +1246,62 @@ export default function ProjectGraph3D(props: Props) {
       callbacks.current.onUnavailable();
     };
 
+    function stepTour(time: number) {
+      if (!eventNodes.length) return;
+      const current = tourId && nodes.get(tourId);
+      if (time < switchAt && (!current || facing(current.position, camera.position) > .05)) return;
+      const candidates = eventNodes.map(({id, position}) => {
+        projected.copy(position).project(camera);
+        return {id, x: projected.x, y: projected.y, front: facing(position, camera.position),
+          links: adjacency.get(id)?.filter(visibleSatellite).length ?? 0};
+      });
+      tourId = nextSpot(candidates, turn++, recent);
+      if (tourId) {
+        recent.unshift(tourId);
+        if (recent.length > 9) recent.pop();
+      }
+      switchAt = time + (tourId ? 3000 : 350);
+      updateFocus();
+    }
+
+    // CSS2D owns transform. Translate only the handful of labels currently in
+    // view, with the focus taking precedence over secondary names.
+    const stage = mount.closest("[data-graph-renderer]");
+    let bounds: Box = {left: 8, top: 72, width: 100, height: 100};
+    let obstacles: Box[] = [];
+    let measureAt = 0;
+    let sizes = new Map<OrbitalSceneNode, [number, number]>();
+    let screenWidth = 0, screenHeight = 0;
+    function layoutLabels(time: number) {
+      if (time >= measureAt || (labelled[0] && !sizes.has(labelled[0]))) {
+        const surface = renderer.domElement.getBoundingClientRect();
+        const head = stage?.querySelector(".atlas-graph-head")?.getBoundingClientRect();
+        screenWidth = surface.width;
+        screenHeight = surface.height;
+        const top = Math.max(12, head ? head.bottom - surface.top + 8 : 64);
+        bounds = {left: 10, top, width: screenWidth - 20, height: screenHeight - top - 64};
+        obstacles = Array.from(stage?.querySelectorAll("[data-sag-entity-type-panel], .atlas-graph-event-popover") ?? [], panel => {
+          const box = panel.getBoundingClientRect();
+          return {left: box.left - surface.left, top: box.top - surface.top, width: box.width, height: box.height};
+        });
+        sizes = new Map(labelled.map(n => [n, [n.label.element.offsetWidth, n.label.element.offsetHeight]]));
+        measureAt = time + 400;
+      }
+      const occupied = [...obstacles];
+      labelled.forEach((node, index) => {
+        const label = node.label.element;
+        projected.setFromMatrixPosition(node.label.matrixWorld).project(camera);
+        const x = (projected.x + 1) * screenWidth / 2, y = (1 - projected.y) * screenHeight / 2;
+        const [w, h] = sizes.get(node) ?? [label.offsetWidth, label.offsetHeight];
+        const box = placeTag(x, y, w, h, bounds, occupied, index === 0);
+        label.style.visibility = box ? "visible" : "hidden";
+        if (box) {
+          occupied.push(box);
+          label.style.translate = `${Math.round(box.left + w/2 - x)}px ${Math.round(box.top + h/2 - y)}px`;
+        }
+      });
+    }
+    let previousFrame = 0;
     const render = (time: number) => {
       frame = 0;
       if (renderFailed || !inViewport || !pageVisible) return;
@@ -1239,6 +1317,11 @@ export default function ProjectGraph3D(props: Props) {
           controls.target.lerpVectors(cameraTween.fromTarget, cameraTween.toTarget, eased);
           if (progress >= 1) cameraTween = null;
         }
+        controls.autoRotate = autoRotateRef.current && !hoveredId && !selectedId && !pointerDown && !cameraTween;
+        controls.update(Math.min(.08, Math.max(0, time - previousFrame) / 1000));
+        previousFrame = time;
+        camera.updateMatrixWorld();
+        if (controls.autoRotate) stepTour(time);
         if (pulseUntil > 0) {
           if (time >= pulseUntil) {
             pulseUntil = 0;
@@ -1251,13 +1334,13 @@ export default function ProjectGraph3D(props: Props) {
             });
           }
         }
-        controls.update();
         renderer.render(scene, camera);
         if (!renderer.info.render.calls) {
           failRendering();
           return;
         }
         labelRenderer.render(scene, camera);
+        layoutLabels(time);
         renderer.domElement.dataset.graphCanvasState = "ready";
         if (controls.autoRotate || cameraTween || pulseUntil > 0) requestRender();
       } catch (error) {
@@ -1291,7 +1374,8 @@ export default function ProjectGraph3D(props: Props) {
       const height = mount.clientHeight;
       if (width < 1 || height < 1) return;
       const aspect = width / height;
-      labelLimit = width < 700 ? 6 : 10;
+      measureAt = 0;
+      labelLimit = width < 700 ? 4 : 9;
       updateFocus();
       const previousHome = homePosition.clone();
       const portraitScale = aspect < 1 ? Math.min(2.2, 1 / aspect) : 1;
@@ -1315,6 +1399,7 @@ export default function ProjectGraph3D(props: Props) {
     sceneApiRef.current = {
       resetCamera: () => animateCamera(homePosition.clone(), new THREE.Vector3()),
       setAutoRotate: (enabled) => {
+        if (enabled) switchAt = 0;
         controls.autoRotate = enabled;
         requestRender();
       },
@@ -1324,7 +1409,9 @@ export default function ProjectGraph3D(props: Props) {
         updateFocus();
         const node = nodeId ? nodes.get(nodeId) : null;
         if (changed && node) {
-          const viewDirection = camera.position.clone().sub(controls.target).normalize();
+          const viewDirection = node.kind === "event" && facing(node.position, camera.position) < .22
+            ? node.position.clone().normalize()
+            : camera.position.clone().sub(controls.target).normalize();
           const target = node.object.position.clone().multiplyScalar(0.18);
           animateCamera(target.clone().addScaledVector(viewDirection, 1000), target);
         }
@@ -1343,6 +1430,7 @@ export default function ProjectGraph3D(props: Props) {
       renderer.domElement.removeEventListener("pointerleave", onPointerLeave);
       renderer.domElement.removeEventListener("pointerdown", onPointerDown);
       renderer.domElement.removeEventListener("pointerup", onPointerUp);
+      renderer.domElement.removeEventListener("pointercancel", releasePointer);
       renderer.domElement.removeEventListener("keydown", onKeyDown);
       renderer.domElement.removeEventListener("blur", onBlur);
       scene.traverse((object) => {
