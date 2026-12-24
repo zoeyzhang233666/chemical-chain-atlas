@@ -227,8 +227,16 @@ export function vector(d:Sheet,chart=layout(d),selected=-1,segment?:number[]){
  let svg=`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}" font-family="${font}" role="img"><title>${esc(d.topic)}产业链</title><rect width="100%" height="100%" fill="#fff"/>`;
  const rule=(x1:number,y1:number,x2:number,y2:number,stroke='#dfe6ea')=>`<path d="M${x1},${y1} L${x2},${y2}" stroke="${stroke}" fill="none"/>`;
  if(d.study){
-  const name=measure(d.subtitle)*15+230<width?d.subtitle:'链段深研';
-  svg+=rule(20,47,width-20,47)+text(21,30,name,15,'#18384f',680)+text(width-22,30,'链段深研  /  '+d.study.owner.slice(0,12),13,'#09786d',600,'end')
+  // A study has one right-aligned caption. Reserve space for it before
+  // drawing the subtitle, including when the parent is itself a study.
+  const owner=Array.from(d.study.owner);
+  const origin='原图 · '+(owner.length>18?owner.slice(0,17).join('')+'…':d.study.owner);
+  const byline=d.model?'AI 辅助编写':'链段深研';
+  const fits=(left:string,right:string)=>measure(left)*15+measure(right)*13+75<=width;
+  const caption=[origin+'　/　'+byline,origin,byline].find(t=>fits(d.subtitle,t))||byline;
+  const name=fits(d.subtitle,caption)?d.subtitle:'链段深研';
+  svg+=rule(20,47,width-20,47)+text(21,30,name,15,'#18384f',680);
+  if(name!==caption&&fits(name,caption))svg+=text(width-22,30,caption,13,'#09786d',600,'end')
  }else if(compact){
   svg+=rule(24,47,width-24,47)+text(18,30,lhs?'上游来源':'起点',14,'#ac5329',650)+text(center.x,30,'品种路径',15,'#203c54',650,'middle')+text(width-18,30,d.down.length?'下游与应用':'终点',14,'#09786d',650,'end')
  }else if(d.contextual){
@@ -236,7 +244,7 @@ export function vector(d:Sheet,chart=layout(d),selected=-1,segment?:number[]){
  }else if(d.catalog){
   svg+=rule(24,47,width-24,47)+text(20,30,lhs?'上级与来源目录':'目录起点',14,'#ac5329',650)+text(center.x,30,'当前分类',15,'#203c54',650,'middle')+text(width-20,30,'收录分项与场景',14,'#09786d',650,'end')
  }else svg+=rule(24,47,width-24,47)+text(25,30,split?'上游　/　原料与制备':'上游 · 来源与制备',14,'#ac5329',650)+text(center.x,30,measure(d.topic)>7?'核心品种':d.topic+'产业链',16,'#203c54',650,'middle')+text(center.x+Math.max(105,Math.min(measure(d.topic),7)*9+66),30,'下游 · 衍生品、加工与终端用途',14,'#09786d',650);
- if(!compact&&!d.catalog&&width-center.x-center.w/2>482)svg+=text(width-24,30,d.model?'AI 辅助编写':'CHEMCLOUD   /   '+d.family,12,'#698096',600,'end');
+ if(!d.study&&!compact&&!d.catalog&&!d.contextual&&width-center.x-center.w/2>482)svg+=text(width-24,30,d.model?'AI 辅助编写':'CHEMCLOUD   /   '+d.family,12,'#698096',600,'end');
  if(split)svg+=text(24,center.y+6,'衍生品与应用　←',14,'#09786d',650)+rule(167,center.y+1,center.x-center.w/2-22,center.y+1);
  const leftRoom=(split?Math.min(...nodes.filter(p=>p.depth<0).map(p=>p.x-p.w/2)):center.x-center.w/2)-46;
  const top=center.y-lhs/2;

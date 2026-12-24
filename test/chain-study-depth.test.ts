@@ -84,6 +84,17 @@ it('uses one call for substantive work, at most one follow-up for an echo, and p
  }
 });
 
+it('uses a single right-aligned caption for wide and narrow nested study diagrams',()=>{
+ const branch={...d,model,study:{...study,owner:'深研 · 煤油馏分 · 民航客运与民航货运'},up:[['原油']]};
+ const wide=vector(branch);
+ expect(wide).toContain('原图 · 深研');
+ expect(wide.match(/y="30" text-anchor="end"/g)).toHaveLength(1);
+ expect(wide.match(/AI 辅助编写/g)).toHaveLength(1);
+ const narrow=vector({...branch,subtitle:'航空燃料产业链研究'.repeat(5),down:[['炼厂']]});
+ expect(narrow).not.toContain('航空燃料产业链研究'.repeat(5));
+ expect(narrow.match(/y="30" text-anchor="end"/g)).toHaveLength(1);
+});
+
 it('groups only the selected study, its children and their children once for removal',()=>{
  const link=(topic:string,owner:string):Sheet=>({...d,topic,study:{...study,owner}});
  const root=link('分流','原油'),child=link('航煤','分流'),leaf=link('交付','航煤');
