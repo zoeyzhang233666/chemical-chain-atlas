@@ -91,3 +91,15 @@ export function studiesOf(owner:string,maps:Sheet[]){
  return maps.filter(m=>m.study&&norm(m.study.owner)===norm(owner)&&norm(m.topic)!==norm(owner))
    .sort((a,b)=>(b.created||'').localeCompare(a.created||''))
 }
+
+// Follow ownership rather than matches in a label or Wiki. Repeated references
+// and malformed cycles cannot pull siblings into a subtree.
+export function studyTree(root:Sheet,maps:Sheet[]){
+ const seen=new Set([norm(root.topic)]);
+ const group=[root];
+ for(const entry of group)for(const child of studiesOf(entry.topic,maps)){
+  const k=norm(child.topic);
+  if(!seen.has(k)){seen.add(k);group.push(child)}
+ }
+ return group
+}

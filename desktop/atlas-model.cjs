@@ -446,7 +446,7 @@ function createModel(profile,storage){
   const controller=new AbortController();
   generating={id,controller};
   try{
-   return await generate({url:base+'/chat/completions',headers,model:config.model,system:study?studySystem:system,user,
+   return await generate({url:base+'/chat/completions',headers,model:config.model,system:(study?studySystem:system)+(payload.noWeb===true?'\n本次未获得可用的实时检索结果。请继续完成图文，使用可靠的通用专业知识、已选资料与内置参考，区分行业常识与推断。不声称已联网核实，不编造来源、引用、最新价格、实时产能或企业动态。仅对明确给出的编号材料标注依据。':''),user,
     cancel:controller.signal,progress:info=>notify({id,...info}),check})
   }finally{generating=undefined}
  }

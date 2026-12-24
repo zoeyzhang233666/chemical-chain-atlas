@@ -1,5 +1,6 @@
 import {studyDepth,researchTerms} from './depth.js';
-import {checkScope,studyRoutes} from './study.js';
+import {randomUUID} from 'node:crypto';
+import {checkScope,studyRoutes,studyTree} from './study.js';
 import {bindShelf,shelf,centered,readingList,officialNotes} from './focus.js';
 import {z} from 'zod';
 import curated from './domestic.json' with {type:'json'};
@@ -199,9 +200,70 @@ export async function importMaps(body:unknown){
  }catch(e){await client.query('rollback');throw e}finally{client.release()}
 }
 
+type StoredItem={key:string;value:string};
+type Removed={id:string;topic:string;owner:string;removed:string;count:number;items:StoredItem[]};
+const bin='removed-study:';
+const original=(s:string)=>builtins.some(x=>norm(x.topic)===norm(s));
+async function changeStudies<T>(action:(db:import('pg').PoolClient)=>Promise<T>){
+ const db=await pool.connect();
+ try{
+  await db.query('begin');
+  // Include children created concurrently or reject the stale confirmation.
+  await db.query('lock table atlas_library_state in share row exclusive mode');
+  const result=await action(db);
+  await db.query('commit');
+  return result
+ }catch(e){await db.query('rollback');throw e}
+ finally{db.release()}
+}
+function current(item:StoredItem){
+ const entry:Store=JSON.parse(item.value);
+ return entry.active==null?undefined:entry.revisions[Number(entry.active)]
+}
 export function registerMaps(app:FastifyInstance){
  const base='/api/library/maps';
  app.get(base+'/backup',backupMaps);
+ app.get(base+'/removed',async()=>{
+  const {rows}=await pool.query("select value::jsonb-'items' as summary from atlas_library_state where key like 'removed-study:%' order by value::jsonb->>'removed' desc");
+  return {items:rows.map(r=>r.summary)}
+ });
+ app.post(base+'/remove-study',async(req,reply)=>{
+  const {topic,versions}=z.object({topic:title,versions:z.array(z.string().regex(/^[0-9a-f]{16}$/)).min(1)}).parse(req.body);
+  const result=await changeStudies(async db=>{
+   const {rows}=await db.query<StoredItem>("select key,value from atlas_library_state where key like 'map28:%'");
+   const index=new Map(rows.map(x=>[x.key,x]));
+   const maps=rows.map(current).filter((d):d is Sheet=>!!d);
+   const root=maps.find(d=>norm(d.topic)===norm(topic));
+   if(!root?.study||!root.model||original(root.topic))return;
+   const group=studyTree(root,maps);
+   if(group.some(d=>!d.model||!d.study||original(d.topic))||
+      JSON.stringify(group.map(d=>d.revision).sort())!==JSON.stringify(versions.sort()))return;
+   const items=group.map(d=>index.get(stateKey(d.topic))!);
+   if(items.some(row=>!row||(JSON.parse(row.value) as Store).revisions.some(v=>!v.study)))return;
+   const record:Removed={topic:root.topic,owner:root.study.owner,id:randomUUID(),removed:new Date().toISOString(),count:items.length,items};
+   await db.query('insert into atlas_library_state(key,value) values($1,$2)',[bin+record.id,JSON.stringify(record)]);
+   await db.query('delete from atlas_library_state where key=any($1::text[])',[items.map(x=>x.key)]);
+   return {id:record.id,count:record.count}
+  });
+  return result||reply.code(409).send({message:'只能移除当前版本的个人深研。专题或下级已变化时，请重新打开再试。'})
+ });
+ app.post(base+'/recover-study',async(req,reply)=>{
+  const {id}=z.object({id:z.uuid()}).parse(req.body);
+  const result=await changeStudies(async db=>{
+   const row=(await db.query('select value from atlas_library_state where key=$1',[bin+id])).rows[0];
+   if(!row)return;
+   const group:Removed=JSON.parse(row.value);
+   const keys=group.items.map(i=>i.key);
+   if((await db.query('select 1 from atlas_library_state where key=any($1::text[])',[keys])).rowCount)return;
+   const trash=await db.query("select value from atlas_library_state where key like 'removed-study:%' and key<>$1",[bin+id]);
+   if(trash.rows.some(r=>(JSON.parse(r.value) as Removed).items.some(i=>i.key===stateKey(group.owner)))&&
+      !(await db.query('select 1 from atlas_library_state where key=$1',[stateKey(group.owner)])).rowCount)return;
+   for(const item of group.items)await db.query('insert into atlas_library_state(key,value) values($1,$2)',[item.key,item.value]);
+   await db.query('delete from atlas_library_state where key=$1',[bin+id]);
+   return {topic:group.topic,count:group.count}
+  });
+  return result||reply.code(409).send({message:'请先恢复上级深研，并确认没有同名专题。现有版本不会被覆盖。'})
+ });
  app.post(base+'/import',{bodyLimit:64*1024*1024},async(req,reply)=>{
   try{return await importMaps(req.body)}
   catch{return reply.code(422).send({message:'未导入任何版本。请使用本应用导出的完整图文迁移文件，或含生成历史的单专题 JSON。'})}
@@ -238,6 +300,30 @@ export function registerMaps(app:FastifyInstance){
   catch(e){return reply.code(422).send({message:e instanceof z.ZodError?'模型返回的图文不完整或格式不符。请重试或更换模型，原图未变。':(e as Error).message})}
   const depth=studyDepth(d);
   if(depth?.issue)return reply.code(422).send({message:'这份草稿还需展开。'+depth.issue});
+  if(d.study&&z.object({createStudy:z.literal(true)}).safeParse(req.body).success){
+   const parent=z.object({parentRevision:z.string().optional()}).parse(req.body).parentRevision;
+   const added=await changeStudies(async db=>{
+    if(parent){
+     const owner=await db.query<StoredItem>('select key,value from atlas_library_state where key=$1',[stateKey(d.study!.owner)]);
+     if(!owner.rows.length||current(owner.rows[0])?.revision!==parent)return
+    }
+    const records=await db.query<{key:string}>("select key from atlas_library_state where key like 'map28:%'");
+    const taken=new Set(records.rows.map(x=>x.key));
+    // Repeating a selection must leave the old, removed branch recoverable.
+    const trash=await db.query("select jsonb_array_elements(value::jsonb->'items')->>'key' as key from atlas_library_state where key like 'removed-study:%'");
+    for(const item of trash.rows)taken.add(item.key);
+    const base=d.topic;
+    for(let i=2;taken.has(stateKey(d.topic))||original(d.topic);i++){
+     const suffix=' '+i;
+     d.topic=base.slice(0,48-suffix.length).replace(/[\uD800-\uDBFF]$/,'')+suffix
+    }
+    d.revision=sha(JSON.stringify(d)).slice(0,16);
+    d.created=new Date().toISOString();
+    await db.query('insert into atlas_library_state(key,value) values($1,$2)',[stateKey(d.topic),JSON.stringify({active:'0',revisions:[d]})]);
+    return {topic:d.topic,map:d}
+   });
+   return added||reply.code(409).send({message:'上级专题已经变化，请先恢复原版本后再保存。'})
+  }
   d.revision=sha(JSON.stringify(d)).slice(0,16);
   d.created=new Date().toISOString();
   // Upsert holds the row lock and appends atomically. Older revisions remain recoverable.

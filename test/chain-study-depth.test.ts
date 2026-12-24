@@ -1,5 +1,6 @@
 import {it,expect,vi,afterEach} from 'vitest';
 import {createRequire} from 'node:module';
+import {studyTree} from '../src/library/study.js';
 import {studyDepth,studyPlan,researchTerms} from '../src/library/depth.js';
 import {oilStudy as d} from '../src/library/oil-study.js';
 import {sectionRefs,markdown,vector,layout,builtins,type Sheet} from '../src/library/presentation.js';
@@ -81,4 +82,14 @@ it('uses one call for substantive work, at most one follow-up for an echo, and p
   expect(bad.answer.quality).toContain('展开');
   expect(bad.answer.data.down).toHaveLength(2)
  }
+});
+
+it('groups only the selected study, its children and their children once for removal',()=>{
+ const link=(topic:string,owner:string):Sheet=>({...d,topic,study:{...study,owner}});
+ const root=link('分流','原油'),child=link('航煤','分流'),leaf=link('交付','航煤');
+ const maps=[leaf,link('其他研究','原油'),child,root,leaf];
+ expect(studyTree(root,maps)).toEqual([root,child,leaf]);
+ expect(studyTree(child,maps)).toEqual([child,leaf]);
+ const cycle=link('分流','交付');
+ expect(studyTree(cycle,[cycle,child,leaf])).toEqual([cycle,child,leaf]);
 });

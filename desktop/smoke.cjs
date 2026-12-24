@@ -804,6 +804,38 @@ async function smoke(contents, origin, profile, mode) {
   await until(() => treeAction(expandTree), 'Applications tree expand action was unavailable');
   await until(() => evaluate(() => Boolean(document.querySelector('.chain-atlas-tree [aria-expanded="true"]'))), 'Applications did not re-expand');
   await until(() => treeAction(closeTree), 'Could not collapse the directory after expansion');
+  if (mode === 'write') {
+    await evaluate(() => window.dispatchEvent(new CustomEvent('atlas-library', {detail:{view:'chain',term:'纯碱'}})));
+    const atTopic = (topic,full) => evaluate((topic,full) =>
+      document.querySelector('.pn-tools>b')?.title === topic &&
+      document.querySelector('.pn-host')?.classList.contains('pn-full') === full,topic,full);
+    await until(() => atTopic('纯碱',false),'Could not open a chain diagram');
+    for (const expected of ['true','false']) {
+      await evaluate(() => document.querySelector('.pn-paper button[aria-label="二氧化碳"]').click());
+      await until(() => evaluate(pressed => document.querySelector('.pn-paper button[aria-label="二氧化碳"]')
+        ?.getAttribute('aria-pressed') === pressed,expected),'Click should toggle a diagram node');
+    }
+    const toggle = () => evaluate(() => document.querySelector('.pn-tools button:last-child').click());
+    await toggle();
+    await until(() => atTopic('纯碱',true),'Did not enter the fullscreen diagram workspace');
+    for (const name of ['二氧化碳','尿素']) {
+      await evaluate(name => {
+        const node = Array.from(document.querySelectorAll('.pn-paper button')).find(b => b.getAttribute('aria-label') === name);
+        node.click();
+        node.dispatchEvent(new MouseEvent('dblclick', {bubbles:true, detail:2}));
+      },name);
+      await until(() => atTopic(name,true),'Diagram lost fullscreen during navigation to ' + name);
+    }
+    for (const name of ['二氧化碳','纯碱']) {
+      await evaluate(() => document.querySelector('.pn-tools [aria-label="上一个专题"]').click());
+      await until(() => atTopic(name,true),'Fullscreen back navigation failed');
+    }
+    await toggle();
+    await until(() => atTopic('纯碱',false),'Could not exit fullscreen');
+    await evaluate(() => document.querySelector('dialog.is-map .lib-dialogtop button').click());
+    await until(() => evaluate(() => !document.querySelector('.pn-host')),'Diagram did not close');
+    console.log('Diagram toggle, drilldown, fullscreen history and manual exit passed.');
+  }
   const enterAtlasSearch = query => evaluate(query => {
     const input = document.querySelector('.chain-atlas-search input');
     if (!input) return false;

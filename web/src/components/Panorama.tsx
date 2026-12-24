@@ -1,10 +1,10 @@
 import {matchedEdition,researchTerms,studyPlan,type Depth} from '../../../src/library/depth';
 import {sectionRefs} from '../../../src/library/presentation';
-import {branchContext,studiesOf} from '../../../src/library/study';
+import {branchContext,studiesOf,studyTree} from '../../../src/library/study';
 import {segments,type Study} from '../../../src/library/shared-paths';
 import {branchReading,crossSection,atlasMatch,sectorOf,withContext,contextOf,locations,entriesByKey} from '../../../src/library/handbook';
 import {useState,useEffect,useMemo,useRef,useLayoutEffect,Fragment,type ReactNode} from 'react';
-import {BoxSelect,BookOpen,ChevronRight,ChevronLeft,Download,Maximize2,Minimize2,FileSearch,History,Upload,ChevronDown,Minus,Network,Plus,Scan,Search,Sparkles,Settings2,Globe2,ArrowUpRight} from 'lucide-react';
+import {Trash2,BoxSelect,BookOpen,ChevronRight,ChevronLeft,Download,Maximize2,Minimize2,FileSearch,History,Upload,ChevronDown,Minus,Network,Plus,Scan,Search,Sparkles,Settings2,Globe2,ArrowUpRight} from 'lucide-react';
 import {builtins,findMap,knownMember,directory,head,norm,identity,lookupName,layout,readingGuide,readingRoutes,relatives,vector,markdown,type Sheet,type Citation} from '../../../src/library/presentation';
 import queryTerms from '../../../desktop/atlas-terms.json';
 import chemistry from '../../../src/data/chain-chemicals.json';
@@ -333,7 +333,8 @@ function BranchMaterials({terms,projectId,trace,choose}:{terms:string[];choose:(
   {loading?<small>正在查找各分支的出处…</small>:!rows.length&&<small>这些关键词暂未找到本机出处。</small>}
  </>
 }
-function Compose({topic,prior,finish,trace,projectId,study,title=topic,go}:{go:Go;topic:string;study?:Study;title?:string;prior?:Sheet;finish:(s:string)=>void}&Pick<Props,'trace'|'projectId'>){
+const unverifiedWeb='本次联网未取得可采用的实时资料。内容依据模型知识及已有材料编写，请核对时效性和原始依据。';
+function Compose({topic,prior,finish,trace,projectId,study,title=topic,go,parentRevision}:{parentRevision?:string;go:Go;topic:string;study?:Study;title?:string;prior?:Sheet;finish:(s:string,created?:Sheet)=>void}&Pick<Props,'trace'|'projectId'>){
  const plan=useMemo(()=>study?studyPlan(study):undefined,[study]);
  const [usePublic,usePlan]=useState(true);
  const [has,ready]=useState(false),[notes,type]=useState(study?'深入到具体工艺、中间品、可交易的牌号和直接买方。比较质量指标、替代路线与瓶颈，沿一个下游需求变化倒推实际采购机会。':''),[usePrior,include]=useState(!!prior);
@@ -355,6 +356,7 @@ function Compose({topic,prior,finish,trace,projectId,study,title=topic,go}:{go:G
    .sort((a,b)=>categories.indexOf(groupOf(a))-categories.indexOf(groupOf(b)));
  const visible=catalogue.slice(pageIndex*pageSize,(pageIndex+1)*pageSize);
  const pages=Math.ceil(catalogue.length/pageSize);
+ const [noWeb,setNoWeb]=useState(false);
  const [preview,review]=useState<{draft:Sheet;body:any;depth?:Depth}>();
  const state=useRef(true);
  const job=useRef<{id:string;start:number;estimate:number;stopped:boolean}|undefined>(undefined);
@@ -436,7 +438,7 @@ function Compose({topic,prior,finish,trace,projectId,study,title=topic,go}:{go:G
 
  async function save(body:any){
   const out=await api('maps',body);
-  window.dispatchEvent(new Event(changed));finish(out.topic)
+  window.dispatchEvent(new Event(changed));finish(out.topic,out.map)
  }
  async function accept(){
   if(!preview)return;
@@ -447,13 +449,13 @@ function Compose({topic,prior,finish,trace,projectId,study,title=topic,go}:{go:G
   if(job.current||busy)return;
   const task=job.current={id:crypto.randomUUID(),start:Date.now(),estimate:estimateTime(),stopped:false};
   const step=(phase:string)=>update({id:task.id,phase,chars:0});
-  run(true);say('');step(auto?'search':'prepare');machine?.libraryBusy?.(true);
+  run(true);say('');setNoWeb(false);step(auto?'search':'prepare');machine?.libraryBusy?.(true);
   requestAnimationFrame(()=>document.querySelector('.pn-progress')?.scrollIntoView({block:'nearest'}));
   try{
    const [extra,...branches]=auto?await Promise.all([online(true),...batchTerms.map(async v=>{
     const c=chemistry.find(x=>norm(x.name)===norm(identity(v)));
     const out=await model('online',{term:v,english:c?.english,cas:c?.cas,focus,translation,domestic:cn,page:1}).catch(()=>null);
-    return [...officialNotes(v).map(({title,url,text})=>({title,url,text,curated:true})),...(out?.items||[])].map((m:Material)=>({...m,via:v}))
+    return [...officialNotes(v).map(({title,url,text})=>({title,url,text,curated:true})),...(Array.isArray(out?.items)?out.items:[])].map((m:Material)=>({...m,via:v}))
    })]):[[]];
    if(!state.current||task.stopped)throw Error('已停止生成，要求和选材均保留。');
    const selected=[...picked];
@@ -474,15 +476,19 @@ function Compose({topic,prior,finish,trace,projectId,study,title=topic,go}:{go:G
      seen.add(item.url);selected.push(item);count++
     }
     toggle(selected);
-    if(!selected.some(s=>s.url))throw Error('没有匹配的公开资料。请换词、手动勾选，或取消生成前检索后再试。本次未调用模型。')
+   }
+   const unavailable=auto&&!selected.some(m=>m.url&&!m.linkOnly&&!m.curated&&!m.cachedAt&&!pinned.includes(m as typeof pinned[number]));
+   if(unavailable){
+    setNoWeb(true);
+    tell('本次未取得匹配的实时资料，继续使用模型知识和已选材料。')
    }
    const previous=usePrior&&prior?{relations:prior.relations,summary:prior.summary,sections:prior.sections,comparison:prior.comparison,up:prior.up,down:prior.down}:undefined;
    step('waiting');
-   const {data,model:name,repaired}=await model('generate',{id:task.id,topic,title,study,research:usePublic?plan?.text:undefined,material:join(selected),previous});
+   const {data,model:name,repaired}=await model('generate',{id:task.id,topic,title,study,research:usePublic?plan?.text:undefined,material:join(selected),previous,noWeb:unavailable});
    if(!state.current||task.stopped)throw Error('已停止生成，要求和选材均保留。');
    step(prior||study?'preview':'save');
    if(!repaired)try{localStorage.setItem(lengthKey,String(Math.ceil((Date.now()-task.start)/1000)))}catch{/* optional timing only */}
-   const sources:string[]=[];
+   const sources:string[]=unavailable?[unverifiedWeb]:[];
    const refs=[...selected.map(({text,...item})=>({...item,title:item.title.replace(/[<>`\n\r\t]/g,' ').replace(/\[\[|!\[|\]\(/g,' ').trim().slice(0,172)})),...(usePrior?prior?.references||[]:[])];
    if(study&&usePublic&&plan?.text){
     sources.push('内置专题对照　'+plan.topics.join('、').slice(0,190));
@@ -499,9 +505,15 @@ function Compose({topic,prior,finish,trace,projectId,study,title=topic,go}:{go:G
    if(usePrior&&prior)sources.unshift('参考上版《'+prior.topic+'产业链》');
    if(study)sources.push('选取自《'+study.owner+'》的原图路径，新增内容请结合资料核对。');
    if(!study&&notes.trim())sources.push('编写时使用了手动补充的资料。');
-   const body={topic:title,study,data,model:name,sources,references};
+   const body={topic:title,study,data,model:name,sources,references,...(study&&!prior?{createStudy:true,parentRevision}:{})};
    if(prior||study){
     const {map,depth}=await api('maps/preview',body);
+    if(study&&!prior&&!depth?.issue){
+     if(!state.current||task.stopped)return;
+     step('save');
+     try{await save(body);return}
+     catch(e){say('已生成，但未写入本机。可以直接重试保存，无需再调用模型。'+reason(e))}
+    }
     review({draft:map,body,depth})
    }else await save(body)
   }catch(e){say(reason(e))}finally{job.current=undefined;update(undefined);run(false);machine?.libraryBusy?.(false)}
@@ -510,7 +522,7 @@ function Compose({topic,prior,finish,trace,projectId,study,title=topic,go}:{go:G
   <div className="lib-row pn-decision"><strong>{preview.depth?.issue?'待展开的草稿':study?'深研预览':'修订预览'} · {title}</strong><span className="lib-grow"/>
    <button className="lib-btn" disabled={busy} onClick={()=>{review(undefined);say('')}}>继续修改</button>
    <button className="lib-btn" disabled={busy} onClick={()=>finish(prior?.topic||study?.owner||topic)}>保留原版</button>
-   {!preview.depth?.issue&&<button className="lib-btn hot" disabled={busy} onClick={accept}>{study&&!prior?'保存到原图的深研专题':'满意，保存新版'}</button>}</div>
+   {!preview.depth?.issue&&<button className="lib-btn hot" disabled={busy} onClick={accept}>{study&&!prior?'重试保存深研专题':'满意，保存新版'}</button>}</div>
   {preview.depth?.issue&&<div role="alert"><strong>尚未保存</strong><p>{preview.depth.issue}</p>
    {plan?.edition&&<button className="lib-btn" onClick={()=>go(plan.edition!.topic,'wiki')}>阅读内置深研 · {plan.edition.topic}</button>}</div>}
   {!!preview.depth?.added.length&&<div className="pn-added"><strong>相对原图选区新增</strong>
@@ -526,7 +538,7 @@ function Compose({topic,prior,finish,trace,projectId,study,title=topic,go}:{go:G
  return <div className="pn-scroll"><div className="pn-compose" aria-busy={busy}>
   <span className="pn-eyebrow">{study?'链段深研':'专题编写'}</span><h2>{prior?'修订':'生成'}《{title}》</h2>
   {study&&<p className="pn-study-path">{study.path.join(study.mode?'、':' → ')}<br/>围绕「{study.focus}」展开。{study.branches?.length?'所选节点、相关原图路径和专题名会发给模型。':'所选节点和专题名会发给模型。'}</p>}
-  <p>{prior?'先预览修订，满意后保存。可在图文版本中恢复旧版。':study?'预览确认后保存在《'+study.owner+'》的「深研专题」中，原图保持不变。':'生成后自动存入本机的「我的专题」，关闭后可直接重开。'}</p>
+  <p>{prior?'先预览修订，满意后保存。可在图文版本中恢复旧版。':study?'生成并通过校验后，自动保存到《'+study.owner+'》的「深研专题」，保留上级图文。':'生成后自动存入本机的「我的专题」，关闭后可直接重开。'}</p>
   {prior&&<label><input type="checkbox" checked={usePrior} disabled={busy} onChange={e=>include(e.target.checked)}/> 加入现有图文，保留原版本</label>}
   <textarea value={notes} disabled={busy||loading} onChange={e=>type(e.target.value)} maxLength={4300} rows={3} placeholder="例如，关注华东市场，沿原料和配方追到胶带厂。也可粘贴公开资料摘录。"/>
   {plan?.text&&<div className="pn-plan">
@@ -548,7 +560,7 @@ function Compose({topic,prior,finish,trace,projectId,study,title=topic,go}:{go:G
     {custom!==undefined&&<button className="lib-action" disabled={busy||loading} onClick={()=>customize(undefined)}>恢复自动</button>}
     <button className="lib-btn" onClick={()=>online()} disabled={loading||busy||!term.trim()}><Globe2 size={15}/>{loading?'正在查找…':'联网查找'}</button></div>
     {!cn&&<small>国际检索　{english||term} {translation}</small>}
-    <div className="pn-choices"><label><input type="checkbox" checked={auto} disabled={busy} onChange={e=>retrieve(e.target.checked)}/> 生成前检索并采用最多 4 条匹配资料</label>
+    <div className="pn-choices"><label><input type="checkbox" checked={auto} disabled={busy} onChange={e=>retrieve(e.target.checked)}/> 生成前检索并采用最多 4 条匹配资料</label>{auto&&<small>未找到匹配资料时仍会调用模型，使用已有知识与已选材料。</small>}
      {batchTerms.length>0&&<small>同时检索「{batchTerms.join('、')}」，附加分支使用免费检索。</small>}
      <label><input type="checkbox" checked={aiSearch} disabled={!has||busy||loading} onChange={e=>{enableAI(e.target.checked);cache.current=undefined}}/> AI 选词与自动换词（按模型计费）</label>
      <label><input type="checkbox" checked={cn} disabled={busy||loading} onChange={e=>{region(e.target.checked);show([]);tell('');toggle(a=>a.filter(x=>!x.url||pinned.some(p=>p.url===x.url)))}}/> 仅用国内来源</label>
@@ -598,35 +610,14 @@ function Compose({topic,prior,finish,trace,projectId,study,title=topic,go}:{go:G
   <div className="pn-generate"><div><small>调用 APIHub 时会发送品名、要求、已选资料及勾选的旧版图文{picked.length?'（已选 '+picked.length+' 条）':''}。</small>
   <small>{has?'AI 结果请核对。内容未展开或图文格式异常时，最多自动补写一次，可能产生额外费用。':'填入密钥并保存设置后即可生成。'}</small></div>
   <button className="lib-btn hot" disabled={busy||loading||!has||topic.length>48||material.length>12000} onClick={generate}><Sparkles size={16}/>{busy?'生成中…':'生成链图与 Wiki'}</button></div>
+  {busy&&noWeb&&<p role="status" className="pn-no-web">未取得匹配的实时资料，正在用模型知识与已选材料继续编写。</p>}
   {busy&&info&&job.current&&<GenerationProgress info={info} started={job.current.start} estimate={job.current.estimate} stop={stop}/>}
   {(error||topic.length>48||material.length>12000)&&<p role="alert">{error||(topic.length>48?'请在顶部改用简短品名。':'选中的资料过长，请减少摘录。')}</p>}
  </div></div>
 }
-function Picture({sheet,maps,go,focus,search,trace,projectId,research}:{research?:(s:Study)=>void;sheet:Sheet;maps:Sheet[];go:Go;focus?:string;search:Props['search'];trace:Props['trace'];projectId?:string}){
- const stage=useRef<HTMLDivElement>(null);
- const [full,expand]=useState(false);
- async function present(){
-  const node=stage.current;
-  if(!node)return;
-  if(full){
-   if(document.fullscreenElement===node)await document.exitFullscreen().catch(()=>{});
-   expand(false);return
-  }
-  expand(true);
-  try{await node.requestFullscreen()}catch{/* The dialog also supports a maximized window. */}
- }
- useEffect(()=>{
-  if(!full)return;
-  const end=()=>{if(!document.fullscreenElement)expand(false)};
-  const escape=(e:KeyboardEvent)=>{
-   if(e.key==='Escape'&&stage.current?.closest('dialog')===Array.from(document.querySelectorAll('dialog[open]')).at(-1)){
-    e.preventDefault();e.stopPropagation();void present()
-   }
-  };
-  document.addEventListener('fullscreenchange',end);
-  document.addEventListener('keydown',escape,true);
-  return()=>{document.removeEventListener('fullscreenchange',end);document.removeEventListener('keydown',escape,true)}
- },[full]);
+type Presentation={full:boolean;present:()=>void;previous?:()=>void};
+function Picture({sheet,maps,go,focus,search,trace,projectId,research,presentation}:{presentation:Presentation;research?:(s:Study)=>void;sheet:Sheet;maps:Sheet[];go:Go;focus?:string;search:Props['search'];trace:Props['trace'];projectId?:string}){
+ const {full,present,previous}=presentation;
  const g=useMemo(()=>layout(sheet),[sheet]);
  const [range,mark]=useState<number[]|null>(null);
  const [box,boxMode]=useState(false);
@@ -649,9 +640,8 @@ function Picture({sheet,maps,go,focus,search,trace,projectId,research}:{research
   const ids=range.includes(id)?range.filter(i=>i!==id):[...range,id];
   reset(ids,box||ids.length>2||ids.length===2&&!segments(g.routes,ids[0],ids[1]).length)
  }
- async function studyPath(){
+ function studyPath(){
   if(!range?.length||!research)return;
-  if(full)await present();
   if(multi){
    const branches=sheet.catalog?[]:branchContext(g.routes,range);
    research({owner:sheet.topic,mode:'selection',path:labels,focus:subject,branches});return
@@ -672,8 +662,14 @@ function Picture({sheet,maps,go,focus,search,trace,projectId,research}:{research
  const trail=selected<=0?[head(current.label)]:current.depth>0?match?.labels.slice(0,at+1).map(head)||[]:match?.labels.slice(at).map(head)||[];
  const name=head(current.label);
  const term=name;
- const other=findMap(term,maps);
- const linked=!other&&selected>0&&(canFocus(term)||directory(maps)(term).some(m=>m.sheet.topic!==sheet.topic));
+ function destination(label:string){
+  const name=head(label);
+  const other=findMap(name,maps);
+  const linked=!other&&(canFocus(name)||directory(maps)(name).some(m=>m.sheet.topic!==sheet.topic));
+  const enter=()=>go(other?.topic||name,other?'chart':linked?'auto':'compose');
+  return {enter,action:other?'进入'+other.topic+'专题':linked?'查看该品种':'为此节点生成专题'}
+ }
+ const target=current.id!==0?destination(current.label):undefined;
  const backing=!sheet.catalog&&(sheet.references||[]).find(c=>c.support&&c.at&&(current.id===0||c.support.includes(term)));
  function rectangle(x:number,y:number){
   const pos=drag.current!,bounds=paper.current!.getBoundingClientRect();
@@ -690,8 +686,9 @@ function Picture({sheet,maps,go,focus,search,trace,projectId,research}:{research
   el.scrollTop=Math.round(current.y*scale-el.clientHeight/2);
   el.scrollLeft=Math.round(current.x*scale-el.clientWidth/2)
  },[scale,bounds]);
- return <div ref={stage} className={"pn-root pn-stage"+(full?" pn-full":"")}>
+ return <div className="pn-root pn-stage">
  <div className="pn-tools">
+  {full&&previous&&<button type="button" aria-label="上一个专题" title="上一个专题" onClick={previous}><ChevronLeft size={16}/>返回</button>}
   <span>{sheet.family}</span><b title={sheet.topic}>{sheet.study?sheet.study.focus:sheet.topic}</b><span className="lib-grow" title={sheet.subtitle}>{sheet.subtitle}</span>
   {research&&<>
     <button aria-pressed={!!range&&!box} onClick={()=>reset(range&&!box?null:selected>=0?[selected]:[])}><Sparkles size={14}/>{range&&!box?'退出点选':'选择链段'}</button>
@@ -738,7 +735,17 @@ function Picture({sheet,maps,go,focus,search,trace,projectId,research}:{research
    <img draggable={false} alt={sheet.topic+'产业链全图'} src={image}/>
    {g.nodes.map(n=><button type="button" key={n.id} aria-label={head(n.label)} title={n.label.replace('~',' · ')} aria-pressed={selected===n.id||!!selectedIds?.includes(n.id)}
      style={{left:(n.x-n.w/2)*scale,top:(n.y-n.h/2)*scale,width:n.w*scale,height:n.h*scale}}
-     onClick={e=>{if(!e.detail||!drag.current?.moved)choose(n.id)}}/>)}
+     onClick={e=>{
+       if(e.detail&&drag.current?.moved)return;
+       if(e.detail===2&&!range&&n.id!==0&&!e.shiftKey&&!e.altKey)return;
+       choose(n.id)
+     }}
+     onDoubleClick={e=>{
+       if(range||n.id===0||e.shiftKey||e.altKey||drag.current?.moved||drag.current?.pick)return;
+       // A first click can deselect an already selected node. Resolve the
+       // destination from the button itself, never from that transient state.
+       destination(n.label).enter()
+     }}/>)}
   </div>
  </div>
  {range&&<div className="pn-range">
@@ -753,14 +760,14 @@ function Picture({sheet,maps,go,focus,search,trace,projectId,research}:{research
  </div>}
  <div className="pn-trail">
   {selected>=0&&!range?<><button className="lib-btn" onClick={()=>select(-1)}>清除选择</button><div className="lib-grow">{trail.map((t,i)=><Fragment key={i}>{i>0&&<ChevronRight size={13}/>}<span>{t}</span></Fragment>)}</div></>:
-  <span className="lib-grow">{range?'拖动追加选区，点节点可增减。按 Alt 框选移除。':sheet.contextual?'虚线连接用料、品种与应用场景。':sheet.catalog?'虚线表示目录层级与使用场景。':sheet.model?'AI 辅助编写，请核验关键路径。':'沿箭头查看产品流向。'}{!range&&'拖动查看全图，点选节点追踪分支。'}</span>}
+  <span className="lib-grow">{range?'拖动追加选区，点节点可增减。按 Alt 框选移除。':sheet.contextual?'虚线连接用料、品种与应用场景。':sheet.catalog?'虚线表示目录层级与使用场景。':sheet.sources.includes(unverifiedWeb)?'本次未采用实时资料，请核对关键路径。':sheet.model?'AI 辅助编写，请核验关键路径。':'沿箭头查看产品流向。'}{!range&&'单击追踪分支，双击进入节点。'}</span>}
   {selected>=0&&backing&&<button title={backing.support} className="lib-btn" onClick={()=>window.dispatchEvent(new CustomEvent('atlas-library',{detail:{view:'read',at:backing.at}}))}>原文佐证</button>}
 
   <SagButtons term={term} projectId={projectId}/><button className="lib-btn" onClick={()=>search(term)}><FileSearch size={16}/>查原书</button>
-  {current.id!==0&&<button className="lib-btn hot" onClick={()=>go(other?.topic||name,other?'chart':linked?'auto':'compose')}>{other?'进入'+other.topic+'专题':linked?'查看该品种':'为此节点生成专题'}</button>}
+  {target&&<button className="lib-btn hot" onClick={target.enter}>{target.action}</button>}
  </div></div>
 }
-function Versions({d,finish}:{d:Sheet;finish:Go}){
+function Versions({d,finish}:{d:Sheet;finish:(topic:string)=>void}){
  const [rows,set]=useState<Sheet[]>(),[error,say]=useState('');
  useEffect(()=>{void api('maps/history',{topic:d.topic}).then(r=>set(r.revisions)).catch(e=>say(reason(e)))},[d.topic]);
  async function restore(revision=''){
@@ -773,10 +780,35 @@ function Versions({d,finish}:{d:Sheet;finish:Go}){
  {error&&<p role="alert">{error}</p>}</div></div>
 }
 export function Panorama({initial,nodeKey,search,trace,projectId}:Props){
+ // Keep one fullscreen element alive while topic-keyed diagrams are replaced.
+ const stage=useRef<HTMLDivElement>(null);
+ const [full,expand]=useState(false);
+ async function present(){
+  const node=stage.current;
+  if(!node)return;
+  if(full){
+   if(document.fullscreenElement===node)await document.exitFullscreen().catch(()=>{});
+   expand(false);return
+  }
+  expand(true);
+  try{await node.requestFullscreen()}catch{/* The dialog also supports a maximized window. */}
+ }
+ useEffect(()=>{
+  if(!full)return;
+  const end=()=>{if(!document.fullscreenElement)expand(false)};
+  const escape=(e:KeyboardEvent)=>{
+   if(e.key==='Escape'&&stage.current?.closest('dialog')===Array.from(document.querySelectorAll('dialog[open]')).at(-1)){
+    e.preventDefault();e.stopPropagation();void present()
+   }
+  };
+  document.addEventListener('fullscreenchange',end);
+  document.addEventListener('keydown',escape,true);
+  return()=>{document.removeEventListener('fullscreenchange',end);document.removeEventListener('keydown',escape,true)}
+ },[full]);
  const [maps,load]=useState<Sheet[]>(()=>builtins.map(d=>({...d,references:d.references?.filter(c=>!c.at)})));
  const [key,setKey]=useState(nodeKey);
  const [error,say]=useState(''),[term,open]=useState(lookupName(initial)),[input,type]=useState(lookupName(initial));
- const [view,tab]=useState<Page>('auto'),[back,remember]=useState<{q:string;page:Page;key?:string}[]>([]);
+ const [view,tab]=useState<Page>('auto'),[back,remember]=useState<{q:string;page:Page;key?:string;place:number}[]>([]);
  const [lastVersion,version]=useState(0);
  const [investigation,investigate]=useState<Study>();
  const [moving,move]=useState(false);
@@ -819,7 +851,7 @@ export function Panorama({initial,nodeKey,search,trace,projectId}:Props){
  const go:Go=(q,mode='auto')=>{
   if(!q.trim())return;
   investigate(undefined);
-  if(norm(q)!==norm(term))remember(b=>[...b,{q:term,page:investigation?'chart':view,key}]);
+  if(norm(q)!==norm(term))remember(b=>[...b,{q:term,page:investigation?'chart':view,key,place:placeIndex}]);
   if(norm(q)!==norm(term))setKey(undefined);type(q.trim());open(q.trim());pick(0);tab(mode);say('')
  };
  useEffect(()=>{
@@ -827,7 +859,11 @@ export function Panorama({initial,nodeKey,search,trace,projectId}:Props){
   void api('maps').then(r=>{if(live){saved=r.maps.filter((m:Sheet)=>m.model);load(bindShelf(r.maps,r.shelf||[]));window.dispatchEvent(new Event(changed))}}).catch(e=>{if(live)say(reason(e))});
   return()=>{live=false}
  },[lastVersion]);
- const finish:Go=(topic)=>{go(topic);version(v=>v+1)};
+ const finish=(topic:string,created?:Sheet)=>{
+  if(created)announce('已自动保存到上级图的深研专题');
+  if(created)load(list=>[created,...list.filter(x=>norm(x.topic)!==norm(created.topic))]);
+  go(topic);version(v=>v+1)
+ };
  async function output(){
   if(!sheet)return;
   const displayed=page==='links'&&merged?merged:page==='wiki'&&reading?reading:sheet;
@@ -846,18 +882,59 @@ export function Panorama({initial,nodeKey,search,trace,projectId}:Props){
   const short=(s:string)=>s.slice(0,10).replace(/[\uD800-\uDBFF]$/,'');
   const labels=investigation.mode?path.filter(n=>n!==owner):path;
   const subject=short(labels[0]||owner)+(labels.length<2?'':investigation.mode?'与'+short(labels[1])+(labels.length>2?'等':''):'至'+short(labels.at(-1)!));
-  const base='深研 · '+short(owner)+' · '+subject;
+  const base='深研 · '+short(sheet?.study?.focus||owner)+' · '+subject;
   let name=base,i=1;
   while(findMap(name,maps))name=base+' '+(++i);
   return name
- },[investigation,maps,prior,composeTopic]);
+ },[investigation,maps,prior,composeTopic,sheet?.study?.focus]);
  const children=useMemo(()=>sheet?studiesOf(sheet.topic,maps):[],[sheet?.topic,maps]);
  const otherEdition=sheet?.study?matchedEdition(sheet.study):undefined;
  const group=(m:Sheet)=>m.study&&m.model?'我的深研':m.model?'我的专题':m.family;
  const mode=(target:Page,label:string,icon:ReactNode)=><button className="lib-btn" aria-pressed={target===page} onClick={()=>{investigate(undefined);tab(target)}}>{icon}{label}</button>;
- return <div className="pn-root">
+ const previous=back.length?()=>{
+   const prev=back[back.length-1];
+   investigate(undefined);remember(back.slice(0,-1));open(prev.q);setKey(prev.key);pick(prev.place);
+   type(prev.q);tab(prev.page);say('')
+ }:undefined;
+ const [removed,listRemoved]=useState<{id:string;topic:string;owner:string;count:number;removed:string}[]>();
+ const [notice,announce]=useState('');
+ useEffect(()=>{
+  if(!notice)return;
+  const timer=setTimeout(()=>announce(''),4800);
+  return ()=>clearTimeout(timer)
+ },[notice]);
+ const removable=(d:Sheet)=>!!(d.model&&d.study&&d.revision&&!findMap(d.topic));
+ async function removeStudy(d:Sheet){
+  if(!removable(d)||moving)return;
+  const group=studyTree(d,maps);
+  if(!window.confirm('将《'+d.topic+'》'+(group.length>1?'及其 '+(group.length-1)+' 个下级深研':'')+'和历史版本移入回收站？上级图文不会改变。可从“导入与导出”中恢复。'))return;
+  move(true);say('');
+  try{
+   await api('maps/remove-study',{topic:d.topic,versions:group.map(x=>x.revision)});
+   const names=new Set(group.map(x=>norm(x.topic)));
+   const next=maps.filter(x=>!names.has(norm(x.topic)));
+   load(next);saved=next.filter(x=>x.model);
+   if(sheet&&names.has(norm(sheet.topic)))go(d.study!.owner,'chart');
+   remember(b=>b.filter(entry=>!names.has(norm(entry.q))));
+   version(v=>v+1);window.dispatchEvent(new Event(changed));announce('已移入深研回收站')
+  }catch(e){say(reason(e))}finally{move(false)}
+ }
+ async function trash(id?:string){
+  if(moving)return;
+  move(true);say('');
+  try{
+   if(id){
+    const {topic}=await api('maps/recover-study',{id});
+    version(v=>v+1);listRemoved(undefined);go(topic,'chart');announce('深研专题与版本已恢复')
+   }else listRemoved((await api('maps/removed')).items)
+  }catch(e){say(reason(e))}finally{move(false)}
+ }
+ const presentation={full,present,previous};
+ return <div ref={stage} className={'pn-root pn-host'+(full?' pn-full':'')}>
+  {notice&&<span role="status" className="pn-saved">{notice}</span>}
   <div className="pn-bar">
-   {!!back.length&&<button className="lib-btn" aria-label="上一个专题" onClick={()=>{const prev=back[back.length-1];investigate(undefined);remember(back.slice(0,-1));open(prev.q);setKey(prev.key);pick(0);type(prev.q);tab(prev.page)}}><ChevronLeft size={16}/></button>}
+   {previous&&<button className="lib-btn" aria-label="上一个专题" onClick={previous}><ChevronLeft size={16}/></button>}
+   {full&&<button type="button" className="lib-btn" onClick={present}><Minimize2 size={15}/>退出全屏</button>}
    <form onSubmit={e=>{e.preventDefault();go(input)}}>
     <input className="lib-grow" aria-label="检索产业链" placeholder="输入品种、别名或 CAS" maxLength={100} list="pn-choices" value={input} onChange={e=>type(e.target.value)} onFocus={e=>e.target.select()}/>
     <datalist id="pn-choices">{maps.map(m=><option key={m.topic} value={m.topic}>{m.aliases.slice(0,2).join(' / ')}</option>)}{focusTopics.map(t=><option key={'focus:'+t} value={t}/>)}</datalist>
@@ -877,6 +954,7 @@ export function Panorama({initial,nodeKey,search,trace,projectId}:Props){
       <button onClick={()=>go(child.topic,'chart')}><Network size={16}/><span>{child.subtitle}</span>
        <small>{child.study!.path.join(child.study!.mode?'、':' → ')}</small>
       </button><button aria-label={'阅读《'+child.topic+'》Wiki'} onClick={()=>go(child.topic,'wiki')}>Wiki<ChevronRight size={13}/></button>
+      {removable(child)&&<button disabled={moving} className="pn-remove" aria-label={'删除《'+child.topic+'》'} title="移入深研回收站" onClick={()=>removeStudy(child)}><Trash2 size={15}/></button>}
      </section>)}
     </div>
    </details>}
@@ -889,12 +967,23 @@ export function Panorama({initial,nodeKey,search,trace,projectId}:Props){
      {sheet&&<button aria-label="导出当前专题" onClick={output}><Download size={16}/>导出当前专题<small>{machine?.exportLibrary&&page!=='links'?children.length||sheet.study?'含原图、深研专题及迁移文件':'链图、Wiki 和结构化数据':page==='wiki'?'Markdown 文档':'SVG 链图'}</small></button>}
      {machine?.transferMaps&&<><button aria-label="导出全部图文" disabled={moving} onClick={()=>transfer('save')}><Download size={16}/>导出全部图文<small>个人专题、深研与历史版本，供跨机迁移</small></button>
      <button aria-label="导入图文" disabled={moving} onClick={()=>transfer('load')}><Upload size={16}/>导入图文<small>合并备份，保留本机当前版本</small></button></>}
+     <button disabled={moving} onClick={()=>trash()}><Trash2 size={16}/>深研回收站<small>恢复本机已删除的深研与历史版本</small></button>
     </div>
    </details>}
   </div>
+  {removed&&<section className="pn-trash">
+   <div className="lib-row"><strong>深研回收站</strong><span className="lib-grow">仅保存在本机，不随图文导出</span>
+    <button className="lib-btn" onClick={()=>listRemoved(undefined)}>收起</button></div>
+   {!removed.length&&<p>没有已删除的深研。</p>}
+   {removed.map(item=><div className="lib-row" key={item.id}>
+    <div className="lib-grow"><b>{item.topic}</b><small>上级 · {item.owner}　{new Date(item.removed).toLocaleString()}　共 {item.count} 个专题</small></div>
+    <button disabled={moving} className="lib-btn" onClick={()=>trash(item.id)}>恢复</button>
+   </div>)}
+  </section>}
   {sheet?.study&&page!=='compose'&&<div className="pn-in pn-study-nav">
    <button onClick={()=>go(sheet.study!.owner,'chart')}><ChevronLeft size={14}/>原图 · {sheet.study.owner}</button>
    <span>{sheet.study.path.join(sheet.study.mode?'、':' → ')}</span>
+   {removable(sheet)&&<button className="pn-remove" disabled={moving} onClick={()=>removeStudy(sheet)}><Trash2 size={14}/>删除深研</button>}
    {otherEdition&&otherEdition.topic!==sheet.topic&&<button className="pn-compare-link" onClick={()=>go(otherEdition.topic,page==='wiki'?'wiki':'chart')}>对照深研 · {otherEdition.topic}<ChevronRight size={14}/></button>}
   </div>}
   {sheet&&page!=='compose'&&page!=='history'&&(key||!direct)&&<div className="pn-in pn-locate">
@@ -908,10 +997,10 @@ export function Panorama({initial,nodeKey,search,trace,projectId}:Props){
   </div>}
   {info.mode==='sector'&&['chart','wiki'].includes(page)&&<FocusEvidence key={term+key} query={term} node={key} projectId={projectId} trace={trace}/>}
   {error&&<p role="alert">{error}</p>}
-  {page==='compose'?<Compose go={go} key={title} topic={composeTopic} title={title} study={study} prior={prior} finish={finish} trace={trace} projectId={projectId}/>:sheet&&(
-   page==='links'&&cross?.card?<Picture research={s=>{investigate({...s,owner:sheet.topic});tab('compose')}} key={'links'+term} sheet={cross.card} maps={maps} go={go} focus={term} search={search} trace={trace} projectId={projectId}/>:
+  {page==='compose'?<Compose go={go} parentRevision={investigation?sheet?.revision:undefined} key={title} topic={composeTopic} title={title} study={study} prior={prior} finish={finish} trace={trace} projectId={projectId}/>:sheet&&(
+   page==='links'&&cross?.card?<Picture presentation={presentation} research={s=>{investigate({...s,owner:sheet.topic});tab('compose')}} key={'links'+term} sheet={cross.card} maps={maps} go={go} focus={term} search={search} trace={trace} projectId={projectId}/>:
    page==='wiki'?<Article query={term} key={sheet.topic+term} sheet={reading!} go={go} maps={maps} trace={trace} search={search} projectId={projectId}/>:
-   page==='history'?<Versions d={sheet} finish={finish}/>:<Picture research={s=>{investigate(s);tab('compose')}} key={term+sheet.topic+(sheet.revision||'')} sheet={sheet} maps={maps} focus={sheet===focus?undefined:part?.label} go={go} search={search} trace={trace} projectId={projectId}/>
+   page==='history'?<Versions d={sheet} finish={finish}/>:<Picture presentation={presentation} research={s=>{investigate(s);tab('compose')}} key={term+sheet.topic+(sheet.revision||'')} sheet={sheet} maps={maps} focus={sheet===focus?undefined:part?.label} go={go} search={search} trace={trace} projectId={projectId}/>
   )}
  </div>
 }
