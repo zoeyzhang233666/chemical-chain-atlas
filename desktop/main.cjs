@@ -45,6 +45,88 @@ let booksWriting=0,exporting=false;
 function trusted(event){
  return event.sender===window?.webContents&&event.senderFrame?.parent===null&&isAppUrl(event.senderFrame.url)
 }
+let transferActive=false;
+ipcMain.on('atlas:stop-transfer',event=>{
+ if(transferActive&&trusted(event))runtime?.cancelTransfer()
+});
+ipcMain.handle('atlas:project-transfer',async(event,action,format,project,name)=>{
+ if(!trusted(event)||!runtime||exporting||writing||booksWriting)throw Error('请等待当前导入、删除或编写操作完成。');
+ if(!['save','load'].includes(action)||!['pack','dump'].includes(format))throw Error('请选择有效的迁移格式。');
+ exporting=true;
+ try{
+  const save=action==='save',ext=format==='dump'?'dump':'sagpack';
+  const desc=format==='dump'?'SAG 项目 · PostgreSQL':'项目整包';
+  const filters=[{name:desc,extensions:[ext]}];
+  let file;
+  if(save){
+   if(typeof project!=='string'||!project)throw Error('请先选择项目。');
+   const safe=Array.from(String(name||'我的项目').replace(/[<>:"/\\|?*\x00-\x1f]/g,'-')).slice(0,56).join('');
+   const next=await dialog.showSaveDialog(window,{filters,title:'导出'+desc,defaultPath:safe+'-'+new Date().toISOString().slice(0,10)+'.'+ext});
+   if(next.canceled||!next.filePath)return;
+   file=next.filePath;
+   if(!file.toLowerCase().endsWith('.'+ext)){
+    file+='.'+ext;
+    if(fs.existsSync(file))throw Error('同名文件已存在，请选择其他文件名。')
+   }
+  }else{
+   const chosen=await dialog.showOpenDialog(window,{filters,title:'导入'+desc,properties:['openFile']});
+   if(chosen.canceled||!chosen.filePaths.length)return;
+   file=chosen.filePaths[0]
+  }
+  if(writing||booksWriting)throw Error('当前有写入操作正在进行，请稍后再试。');
+  transferActive=true;
+  return await runtime.desktopTask('transfer',{action,format,project,file},update=>{
+   if(!event.sender.isDestroyed())event.sender.send('atlas:transfer-progress',update);
+   if(!window.isDestroyed())window.setProgressBar(update.percent/100)
+  })
+ }finally{transferActive=false;exporting=false;if(window&&!window.isDestroyed())window.setProgressBar(-1)}
+});
+
+const vectorFile=path.join(profile,'atlas-vector-provider.json');
+const storage=require('electron').safeStorage;
+let vectorConfig=null;
+const vectorTask=(action,value)=>runtime.desktopTask('vectors',{action,value});
+const vectorStatus=()=>vectorConfig?{base:vectorConfig.base,model:vectorConfig.model,revision:vectorConfig.revision,hasKey:!!vectorConfig.key,mcp:vectorConfig.mcp}:null;
+async function restoreVectorConfig(){
+ if(!fs.existsSync(vectorFile))return;
+ try{
+  const {encrypted,...cfg}=JSON.parse(fs.readFileSync(vectorFile,'utf8'));
+  const key=encrypted?storage.decryptString(Buffer.from(encrypted,'base64')):'';
+  const accepted=await vectorTask('configure',{...cfg,key});
+  vectorConfig={...accepted,key}
+ }catch{vectorConfig=null}
+}
+ipcMain.handle('atlas:vectors',async(event,action,value={})=>{
+ if(!trusted(event)||!runtime)throw Error('请在桌面应用中使用。');
+ if(action==='config')return vectorStatus();
+ if(action==='disable'){
+  await vectorTask('configure',null);
+  vectorConfig=null;fs.rmSync(vectorFile,{force:true});return null
+ }
+ if(action==='save'){
+  const {base,model,revision,mcp}=value;
+  if(typeof base!=='string'||typeof model!=='string')throw Error('请填写向量服务地址和模型。');
+  const key=value.keepKey&&base===vectorConfig?.base?vectorConfig.key:String(value.key||'').trim();
+  if(key&&!storage.isEncryptionAvailable())throw Error('系统密钥库不可用，不能明文保存密钥。');
+  const encrypted=key?storage.encryptString(key).toString('base64'):undefined;
+  const accepted=await vectorTask('configure',{base,model,revision,key,mcp:!!mcp});
+  const temp=vectorFile+'.'+require('node:crypto').randomUUID();
+  try{
+   fs.writeFileSync(temp,JSON.stringify({...accepted,encrypted}),{mode:0o600,flag:'wx'});
+   fs.renameSync(temp,vectorFile);
+   vectorConfig={...accepted,key};
+   return vectorStatus()
+  }catch{
+   await vectorTask('configure',vectorConfig);fs.rmSync(temp,{force:true});
+   throw Error('向量配置未保存，请检查目录权限。')
+  }
+ }
+ if(!['status','test','start','progress','pause','search'].includes(action))throw Error('未知操作');
+ if(action==='start'&&(exporting||writing||booksWriting))throw Error('请等待当前写入结束。');
+ return vectorTask(action,value)
+});
+
+
 const chainModel=require('./atlas-model.cjs').createModel(profile,require('electron').safeStorage);
 ipcMain.handle('atlas:model',async(event,cmd,data)=>{
  if(!trusted(event))throw Error('仅限本机应用调用');
@@ -76,7 +158,7 @@ ipcMain.handle('atlas:transfer-maps',async(event,action)=>{
    const data=await r.json();
    if(!data.topics.length)throw Error('暂无已保存的个人专题。内置图文已随应用安装。');
    const body=JSON.stringify(data);
-   if(Buffer.byteLength(body)>limit)throw Error('图文超过 64 MB，请用全部资料导出功能分别迁移。');
+   if(Buffer.byteLength(body)>limit)throw Error('图文超过 64 MB，请使用侧栏的“项目迁移”。');
    const {canceled,filePath}=await dialog.showSaveDialog(window,{filters,title:'导出全部自建图文和历史版本',defaultPath:'我的产业链与Wiki-'+new Date().toISOString().slice(0,10)+'.json'});
    if(canceled||!filePath)return;
    const tmp=filePath+'.'+require('node:crypto').randomUUID();
@@ -124,6 +206,10 @@ ipcMain.on('atlas:writing', (event, busy) => {
 });
 
 function allowExit() {
+  if(transferActive&&!smokeMode){
+    dialog.showMessageBoxSync(window,{type:'info',message:'项目正在迁移',detail:'请先在项目迁移窗口中停止操作，等待清理结束后退出。'});
+    return false
+  }
   if ((!writing && !booksWriting && !exporting) || smokeMode || !window || window.isDestroyed()) return true;
   const choice = dialog.showMessageBoxSync(window, {
     type: 'warning', title: productName, message: '文档操作尚未完成',
@@ -237,10 +323,11 @@ if (!app.requestSingleInstanceLock()) {
       resources, profile, logs, smoke: Boolean(smokeMode), mcpAutoLaunch: app.isPackaged && !smokeMode, log, firstDatabasePort
     });
     if (shutdown) return;
+    await restoreVectorConfig();
     await openWindow();
     if (smokeMode) {
       const { smoke } = require('./smoke.cjs');
-      await smoke(window.webContents, runtime.origin, profile, smokeMode);
+      await smoke(window.webContents, runtime.origin, profile, smokeMode, runtime.desktopTask);
     }
   });
   startup.then(

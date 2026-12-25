@@ -824,7 +824,7 @@ export function Panorama({initial,nodeKey,search,trace,projectId}:Props){
   move(true);
   try{
    const r=await machine.transferMaps(action);if(!r)return;
-   if(action==='save')window.alert('已导出 '+r.topics+' 个专题、'+r.versions+' 个版本，含产业链图和 Wiki。\n'+r.filePath+'\n原书和 SAG 项目需单独迁移。');
+   if(action==='save')window.alert('已导出 '+r.topics+' 个专题、'+r.versions+' 个版本，含产业链图和 Wiki。\n'+r.filePath+'\n同时迁移原书和 SAG 数据，请使用侧栏的“项目迁移”。');
    else{
     version(v=>v+1);
     window.alert('已导入 '+r.added+' 个新专题，新增 '+r.versions+' 个版本。'+(r.conflicts?'同名专题保留本机当前版，导入版可在图文版本中切换。':'重复版本已跳过。'))

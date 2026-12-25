@@ -49,7 +49,7 @@ async function until(predicate, message) {
   throw new Error(message);
 }
 
-async function smoke(contents, origin, profile, mode) {
+async function smoke(contents, origin, profile, mode, desktopTask) {
   const unauthenticated = await fetch(origin + '/api/projects', { signal: AbortSignal.timeout(5000) });
   assert.equal(unauthenticated.status, 401, 'Direct HTTP must require a desktop token');
 
@@ -108,6 +108,14 @@ async function smoke(contents, origin, profile, mode) {
     .some(labels => startup.tabs.join() === labels.join()), 'Unexpected workspace tabs');
   assert.equal(startup.active, startup.tabs[0]);
   assert.equal(startup.sidebarChat, false);
+  if (mode === 'write') {
+    assert.equal(await evaluate(() => window.atlasDesktop.vectors('config')), null);
+    await evaluate(() => document.querySelector('.move-new button:last-child').click());
+    await until(() => evaluate(() => document.querySelector('dialog.move-dialog[open]')?.textContent.includes('导出项目整包')), 'Move dialog missing');
+    await evaluate(() => document.querySelector('.move-switch button:last-child').click());
+    await until(() => evaluate(() => document.querySelector('.move-dialog')?.textContent.includes('导入 DUMP')), 'SAG dump missing');
+    await evaluate(() => document.querySelector('.move-dialog button[aria-label="关闭"]').click());
+  }
   await evaluate(() => [...document.querySelectorAll('.chem-workspace-tabs button')].at(-1).click());
   await until(() => evaluate(() =>
     /^(MCP 接入|MCP connection)$/.test(document.querySelector('.chem-workspace-tabs [aria-current="page"]')?.textContent.trim()) &&
@@ -971,6 +979,26 @@ async function smoke(contents, origin, profile, mode) {
     document.querySelector('.chain-atlas-row[data-focused="true"] .chain-atlas-row-main')?.getAttribute('aria-expanded')), 'true',
     'Opening an entity changed the branch expansion state');
 
+  if (mode === 'write') {
+    for (const [format,ext] of [['dump','dump'],['pack','sagpack']]) {
+      const file=path.join(profile,'整包测试.'+ext);
+      const data={project:project.id,file,format};
+      const out=await desktopTask('transfer',{...data,action:'save'});
+      assert.equal(out.counts.atlas_chunk_vectors,0);
+      assert.ok(out.counts.events && out.counts.entities && out.counts.source_chunks);
+      const loaded=await desktopTask('transfer',{...data,action:'load'});
+      assert.notEqual(loaded.id,project.id);
+      assert.ok(loaded.renamed);
+      for (const k of ['documents','source_chunks','events','event_entities','entities'])
+        assert.equal(loaded.counts[k],out.counts[k]);
+      assert.ok((await desktopTask('transfer',{...data,action:'load'})).duplicate);
+      assert.ok((await api(`/api/projects/${loaded.id}/documents`)).documents.some(d=>d.title===imported[0].title));
+      // Keep duplicate fixtures out of the restart test's global top results.
+      await api(`/api/projects/${loaded.id}?permanent=true`,{method:'DELETE'});
+      fs.unlinkSync(file);
+    }
+    console.log('Desktop migration without a vector model, DUMP, pack, duplicate and conflict handling passed.');
+  }
   if (mode !== 'read') fs.writeFileSync(baseline, JSON.stringify({ projectId: project.id, imported }));
   fs.writeFileSync(path.join(profile, `smoke-${mode}.ok`), origin + '\n');
 }

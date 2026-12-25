@@ -1,3 +1,5 @@
+import {TransferHost, VectorSettings, canTransfer, useIndexEnabled, startTransfer, openVectors} from './components/ProjectTransfer';
+import {ArrowRightLeft} from 'lucide-react';
 import {ModelSettings} from "./components/Panorama";
 import {Entry,LibraryHost,Shelf} from "./components/Library";
 import {BookOpen} from "lucide-react";
@@ -1290,6 +1292,13 @@ function AppShell() {
       }
     >
       <LibraryHost />
+      <TransferHost project={selectedProject} onLoad={async(id,archived)=>{
+        await loadProjects();
+        if(archived)return;
+        if(selectedProjectId===id)await loadProjectWorkspace(id);
+        else setSelectedProjectId(id);
+        showWorkspaceTab('documents');
+      }}/>
       <ProjectRail
         projects={projects}
         selectedProjectId={selectedProjectId}
@@ -1408,7 +1417,7 @@ function AppShell() {
           <main className="chem-main-workspace flex min-h-0 min-w-0 flex-col overflow-hidden border-r border-border">
             {workspaceView === "settings" ? (
               <section className="min-h-0 flex-1 overflow-y-auto px-4 py-4 md:px-6">
-                <SettingsPanel
+                <SettingsPanel project={selectedProject}
                   languagePreference={languagePreference}
                   onLanguagePreferenceChange={setLanguagePreference}
                   onClose={() => setWorkspaceView(lastDatabaseView.current)}
@@ -1652,6 +1661,7 @@ function ProjectRail(props: {
             >
               <Plus className="h-4 w-4" />
             </Button>
+            {canTransfer&&<Button type="button" size="icon" variant="ghost" title="项目迁移" aria-label="项目迁移" onClick={()=>startTransfer()}><ArrowRightLeft size={16}/></Button>}
             <Button
               type="button"
               variant={props.isMcpOpen ? "secondary" : "ghost"}
@@ -1743,14 +1753,17 @@ function ProjectRail(props: {
           </div>
 
           <div className="min-h-0 flex-1 space-y-1 overflow-y-auto px-3 pb-3 scrollbar-thin">
+            <div className="move-new">
             <button
               type="button"
-              className="chem-new-space mb-3 flex w-full items-center gap-2 rounded-lg border border-dashed border-border px-3 py-2.5 text-left text-sm font-medium text-muted-foreground"
+              className="chem-new-space flex w-full items-center gap-2 rounded-lg border border-dashed border-border px-3 py-2.5 text-left text-sm font-medium text-muted-foreground"
               onClick={openCreateProjectDialog}
             >
               <Plus className="h-4 w-4 shrink-0" />
               {t("新建项目", "New project")}
             </button>
+            {canTransfer&&<button type="button" className="chem-new-space flex items-center gap-1.5 rounded-lg border border-border py-2 text-muted-foreground" onClick={()=>startTransfer()} title="整包迁移项目、共享原书库及图文，或单独导入导出 SAG 数据"><ArrowRightLeft size={15}/>项目迁移</button>}
+            </div>
             {props.projects.length === 0 ? (
               <EmptyLine
                 text={t(
@@ -2158,7 +2171,7 @@ function ProjectDocumentsWorkspace(props: {
   const [exportSplit, setExportSplit] = useState<ExportSplitMode>("none");
   const [exportMaxMb, setExportMaxMb] = useState(50);
   const [exportChoice, setExportChoice] = useState<
-    "simple:json" | "simple:csv" | "full:json" | "full:csv"
+    "simple:json" | "simple:csv" | "full:json" | "full:csv" | "dump"
   >("simple:json");
   const [selectedEntityTypeFilters, setSelectedEntityTypeFilters] = useState<
     Set<string>
@@ -2291,6 +2304,7 @@ function ProjectDocumentsWorkspace(props: {
   }
 
   function exportSelectedProject() {
+    if(exportChoice==='dump'){startTransfer('dump','save');return}
     const [profile, format] = exportChoice.split(":") as [
       ExportProfile,
       "csv" | "json",
@@ -2489,7 +2503,8 @@ function ProjectDocumentsWorkspace(props: {
           <div className="flex flex-wrap items-center justify-end gap-2">
             <select
               className="h-9 rounded-md border border-input bg-background px-2 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              value={exportSplit}
+              disabled={exportChoice==='dump'}
+              value={exportChoice==='dump'?'none':exportSplit}
               onChange={(event) =>
                 setExportSplit(event.target.value as ExportSplitMode)
               }
@@ -2499,7 +2514,7 @@ function ProjectDocumentsWorkspace(props: {
               <option value="documents">{t("按文档", "By document")}</option>
               <option value="size">{t("按大小", "By size")}</option>
             </select>
-            {exportSplit === "size" ? (
+            {exportChoice!=="dump"&&exportSplit === "size" ? (
               <label className="flex h-9 items-center gap-1 rounded-md border border-input bg-background px-2 text-xs text-muted-foreground">
                 <Input
                   className="h-7 w-16 border-0 px-1 text-xs shadow-none focus-visible:ring-0"
@@ -2520,7 +2535,7 @@ function ProjectDocumentsWorkspace(props: {
               onChange={(event) =>
                 setExportChoice(
                   event.target.value as
-                    "simple:json" | "simple:csv" | "full:json" | "full:csv",
+                    "simple:json" | "simple:csv" | "full:json" | "full:csv" | "dump",
                 )
               }
               title={t(
@@ -2534,6 +2549,7 @@ function ProjectDocumentsWorkspace(props: {
               <option value="simple:csv">{t("简化 CSV", "Simple CSV")}</option>
               <option value="full:json">{t("完整 JSON", "Full JSON")}</option>
               <option value="full:csv">{t("完整 CSV", "Full CSV")}</option>
+              {canTransfer&&<option value="dump">SAG · PostgreSQL DUMP</option>}
             </select>
             <Button
               variant="outline"
@@ -2888,6 +2904,7 @@ function ProjectDocumentsWorkspace(props: {
                       "Paste or upload AI-generated data",
                     )}
               </div>
+              {canTransfer&&manualImportMode!=='append'&&<button type="button" className="lib-action mt-2" disabled={isManualImporting} onClick={()=>{setManualImportOpen(false);startTransfer('dump','load')}}>导入 SAG DUMP</button>}
               <p className="mt-1 text-xs leading-5 text-muted-foreground">
                 {t(
                   "SAG 项目 JSON 按文档分别导入，整包最高 2 GiB。粘贴内容、CSV 和 Markdown 最高 50 MiB，进度可在处理队列查看。",
@@ -5597,6 +5614,7 @@ function SearchPanel(props: {
   onOpenMatch: (hit: AtlasMention) => void;
 }) {
   const { t } = useI18n();
+  const canIndex = useIndexEnabled();
   const [scope, setScope] = useState("project");
   const [version, refresh] = useState(0);
   const [submitted, setSubmitted] = useState("");
@@ -5617,6 +5635,7 @@ function SearchPanel(props: {
         onChange={e => { setSubmitted(""); props.onQueryChange(e.target.value); }}
         onCompositionStart={() => setComposing(true)} onCompositionEnd={() => setComposing(false)} />
       <button type="submit" disabled={!term}><Search size={14} />{t("检索", "Search")}</button>
+      {canIndex&&<button type="button" title="在当前项目已建立索引的切片中按语义查找" onClick={()=>openVectors(term)}>语义检索</button>}
     </form>
     {selected && <small className="truncate text-muted-foreground">{selected.title}</small>}
     {term && !composing ? <TextResults key={JSON.stringify([term, scope, selected?.id, version])}
@@ -5682,6 +5701,7 @@ function AssetPage(props: {
 }
 
 function SettingsPanel(props: {
+  project:SourceRecord|null;
   languagePreference: LanguagePreference;
   onLanguagePreferenceChange: (preference: LanguagePreference) => void;
   onClose: () => void;
@@ -5708,6 +5728,7 @@ function SettingsPanel(props: {
         </CardContent>
       </Card>
       <ModelSettings />
+      <VectorSettings project={props.project}/>
       <ThemeSettingsCard />
     </div>
   );

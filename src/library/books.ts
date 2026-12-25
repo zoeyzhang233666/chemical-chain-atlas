@@ -78,7 +78,7 @@ export async function searchBooks(input:z.infer<typeof q>){
  }
  return {rows,next:null}
 }
-function unpack(file:string,dir:string):Promise<Edition>{
+export function unpack(file:string,dir:string):Promise<Edition>{
  return new Promise((resolve,reject)=>{
   const worker=new Worker(new URL('./unpack.js',import.meta.url),{workerData:{file,dir},resourceLimits:{maxOldGenerationSizeMb:950}});
   const timer=setTimeout(()=>{void worker.terminate();reject(Error('原书解析超时'))},180000);
@@ -89,6 +89,12 @@ function unpack(file:string,dir:string):Promise<Edition>{
 let pending=Promise.resolve();
 export function serial<T>(fn:()=>Promise<T>):Promise<T>{const next=pending.then(fn);pending=next.then(()=>{},()=>{});return next}
 export function bookRoot(){return path.join(process.env.SAG_DESKTOP_MCP_PROFILE!,'originals')}
+export async function insertEdition(client:import('pg').PoolClient,book:string,original:string,size:number,data:Edition,added?:string){
+ await client.query('insert into atlas_books(id,title,author,original,bytes,chapters,images,toc,added) values($1,$2,$3,$4,$5,$6,$7,$8,coalesce($9::timestamptz,now()))',[book,data.title,data.author,original,size,data.chapters.length,data.images,JSON.stringify(data.toc),added]);
+ for(const a of data.chapters){
+  await client.query('insert into atlas_chapters(book,seq,href,title,body,tree,terms) values($1,$2,$3,$4,$5,$6,$7)',[book,a.seq,a.href,a.title,a.body,JSON.stringify(a.tree),a.terms])
+ }
+}
 async function ingest(dir:string,book:string,original:string,size:number){
  if((await pool.query('select 1 from atlas_books where id=$1',[book])).rowCount){
   const dest=path.join(bookRoot(),book);
@@ -105,10 +111,7 @@ async function ingest(dir:string,book:string,original:string,size:number){
  const client=await pool.connect(),dest=path.join(bookRoot(),book);
  try{
   await client.query('begin');
-  await client.query('insert into atlas_books(id,title,author,original,bytes,chapters,images,toc) values($1,$2,$3,$4,$5,$6,$7,$8)',[book,data.title,data.author,original,size,data.chapters.length,data.images,JSON.stringify(data.toc)]);
-  for(const a of data.chapters){
-   await client.query(`insert into atlas_chapters(book,seq,href,title,body,tree,terms) values($1,$2,$3,$4,$5,$6,$7)`,[book,a.seq,a.href,a.title,a.body,JSON.stringify(a.tree),a.terms])
-  }
+  await insertEdition(client,book,original,size,data)
   if(fs.existsSync(dest))await f.rename(dest,dest+'.recovery-'+randomUUID());
   await f.rename(dir,dest);await client.query('commit')
  }catch(e){await client.query('rollback');throw e}finally{client.release()}

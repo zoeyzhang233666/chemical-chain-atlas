@@ -6,6 +6,7 @@ export const desktopSearchInput = z.object({
   query: z.string().trim().min(1).max(200).describe("在实体名、事件标题、切片标题和正文中查找的关键词。"),
   projectId: z.guid().optional().describe("可选。仅搜索一个项目。通过 sag_list_projects 取得 ID。"),
   projectIds: z.array(z.guid()).min(1).optional().describe("可选。仅搜索列出的项目，支持一个或多个 ID。与 projectId 二选一。两个字段都省略时搜索所有未归档项目。"),
+  semantic: z.boolean().optional().describe("用户已启用 MCP 向量检索时设为 true，增加语义相近切片。会向配置的模型发送本次查询，可能收费。默认仅本地检索。"),
   limit: z.number().int().min(1).max(20).optional()
 }).refine((input) => !input.projectId || !input.projectIds, { message: "projectId 和 projectIds 只能提供一个。" });
 

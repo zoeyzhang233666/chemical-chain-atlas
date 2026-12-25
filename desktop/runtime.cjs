@@ -173,6 +173,7 @@ async function startRuntime({ resources, profile, logs, smoke, mcpAutoLaunch, lo
       DATABASE_URL: `postgres://sag_desktop:${password}@127.0.0.1:${pgPort}/postgres`,
       AUTH_MODE: 'none',
       DEFAULT_TENANT_ID: 'default',
+      SAG_PG_BIN: path.join(resources, "postgres", "bin"),
       SAG_DESKTOP_ACCESS_TOKEN: token,
       SAG_DESKTOP_MCP_PROFILE: profile,
       SAG_DESKTOP_MCP_AUTO_LAUNCH: mcpAutoLaunch ? '1' : ''
@@ -196,7 +197,26 @@ async function startRuntime({ resources, profile, logs, smoke, mcpAutoLaunch, lo
     } finally {
       fs.rmSync(descriptorTemp, { force: true });
     }
-    return { origin, token, stop };
+    // Only the main process can pass a native file path or embedding secret.
+    // Neither capability is exposed by the HTTP server.
+    const tasks=new Map();
+    child.on('message',m=>{
+      if(m?.type!=='desktop-result')return;
+      const task=tasks.get(m.id);if(!task)return;
+      if(m.progress){task.notify?.(m.progress);return}
+      tasks.delete(m.id);
+      if(m.error)task.reject(Error(m.error));else task.resolve(m.result)
+    });
+    child.on('exit',()=>{for(const t of tasks.values())t.reject(Error('本机服务已停止。'));tasks.clear()});
+    function desktopTask(type,data,notify){
+      return new Promise((resolve,reject)=>{
+        if(!child.connected){reject(Error('本机服务尚未连接'));return}
+        const id=randomBytes(16).toString('hex');
+        tasks.set(id,{resolve,reject,notify});
+        child.send({id,type,data},err=>{if(err){tasks.delete(id);reject(Error('本机服务连接失败。'))}})
+      })
+    }
+    return { origin, token, stop, desktopTask, cancelTransfer:()=>child.connected&&child.send({type:'stop-transfer'}) };
   } catch (error) {
     await stop().catch(log);
     throw error;

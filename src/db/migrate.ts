@@ -34,7 +34,14 @@ export async function migrate(): Promise<void> {
         continue;
       }
 
-      const sql = await fs.readFile(path.join(migrationsDir, file), "utf8");
+      let sql = await fs.readFile(path.join(migrationsDir, file), "utf8");
+      // Fresh desktop databases keep legacy values for round trips, but the
+      // desktop doesn't query the unversioned HNSW indexes. Don't spend hours
+      // building them during a move. Never touch indexes of an existing user.
+      if (file === "001_init.sql" && process.env.SAG_PG_BIN &&
+          (await client.query("select to_regclass('sources') is null as fresh")).rows[0].fresh) {
+        sql = sql.replace(/^create index if not exists \w+_embedding_hnsw on \w+ using hnsw \(\w+ vector_cosine_ops\);$/gm, "");
+      }
       await client.query("begin");
       try {
         await client.query(sql);

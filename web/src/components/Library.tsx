@@ -205,7 +205,7 @@ export function Shelf({initial='',filter='',fixing,embedded=false}:{initial?:str
  return <section className="lib-shell lib-page">
   <div className="lib-row lib-header"><LibraryBig size={22}/><h2>原书库</h2><small className="lib-grow">{books.length} 本 · 独立于 SAG 项目</small>
    {!embedded&&<><button className="lib-btn" onClick={()=>toggle(!manage)}>{manage?'返回书库':'管理关联'}</button>
-    <button className="lib-btn" disabled={busy} onClick={async()=>{working(true);status('正在导出原书、链图、Wiki 和位置索引…');try{await save('all');status('')}catch(e){status(errorText(e))}finally{working(false)}}}><Download size={14}/>全部导出</button></>}
+    <button className="lib-btn" disabled={busy} onClick={async()=>{working(true);status('正在导出原书、链图、Wiki 和位置索引…');try{await save('all');status('')}catch(e){status(errorText(e))}finally{working(false)}}}><Download size={14}/>导出阅读资料</button></>}
    <input type="file" hidden multiple accept=".epub,application/epub+zip" ref={pick} onChange={e=>{void upload(Array.from(e.target.files||[]));e.target.value=''}}/>
    <button className="lib-btn hot" disabled={busy} onClick={()=>pick.current?.click()}><Upload size={15}/>导入 EPUB</button>
   </div>

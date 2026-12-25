@@ -176,10 +176,16 @@ export async function backupMaps(){
 export async function importMaps(body:unknown){
  const entries=decodeArchive(body);
  const client=await pool.connect();
- let added=0,versions=0,conflicts=0;
  try{
   await client.query('begin');
-  for(const {key,active,revisions} of entries){
+  const summary=await mergeMaps(client,entries);
+  await client.query('commit');
+  return summary
+ }catch(e){await client.query('rollback');throw e}finally{client.release()}
+}
+export async function mergeMaps(client:import('pg').PoolClient,entries:ReturnType<typeof decodeArchive>){
+ let added=0,versions=0,conflicts=0;
+ for(const {key,active,revisions} of entries){
    const ins=await client.query('insert into atlas_library_state(key,value) values($1,$2) on conflict(key) do nothing',
     [key,JSON.stringify({active,revisions})]);
    if(ins.rowCount){added++;versions+=revisions.length;continue}
@@ -195,9 +201,7 @@ export async function importMaps(body:unknown){
    state.revisions.push(...fresh);
    await client.query('update atlas_library_state set value=$2 where key=$1',[key,JSON.stringify(state)])
   }
-  await client.query('commit');
-  return {topics:entries.length,added,versions,conflicts}
- }catch(e){await client.query('rollback');throw e}finally{client.release()}
+ return {topics:entries.length,added,versions,conflicts}
 }
 
 type StoredItem={key:string;value:string};

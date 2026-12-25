@@ -7,6 +7,7 @@ import fastifyStatic from "@fastify/static";
 import { z } from "zod";
 import { config } from "../config/env.js";
 import { ingestionService } from "../services/ingestion-service.js";
+import {semanticSearch} from "../library/semantic.js";
 import { searchService } from "../services/search-service.js";
 import { graphService } from "../services/graph-service.js";
 import { logger } from "../observability/logger.js";
@@ -798,7 +799,7 @@ export function buildHttpServer() {
   }));
 
   app.post("/api/knowledge/search", async (request, reply) => {
-    const { query, projectId, projectIds, limit = 12 } = desktopSearchInput.parse(request.body);
+    const { query, projectId, projectIds, semantic, limit = 12 } = desktopSearchInput.parse(request.body);
     const requestedIds = projectIds ? new Set(projectIds) : projectId ? new Set([projectId]) : null;
     const projects = (await listActiveProjects()).filter((project) => !requestedIds || requestedIds.has(project.id));
     if (requestedIds && projects.length !== requestedIds.size) {
@@ -815,6 +816,13 @@ export function buildHttpServer() {
       })));
       matches.sort((left, right) => right.score - left.score || right.weight - left.weight);
       matches.length = Math.min(matches.length, limit);
+    }
+    if (semantic) {
+      try {
+        return {query,matches,semanticMatches:await semanticSearch(query,projects.map(p=>p.id),Math.min(limit,6),true)};
+      } catch(error) {
+        return {query,matches,semanticNotice:error instanceof Error && !('code' in error)?error.message:'语义检索暂时不可用，已保留关键词结果。'};
+      }
     }
     return { query, matches };
   });
