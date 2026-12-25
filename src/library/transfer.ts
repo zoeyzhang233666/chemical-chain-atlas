@@ -169,7 +169,7 @@ async function transfer(request:Transfer,progress:Progress,signal:AbortSignal){
   signal.throwIfAborted();
   progress(1,'检查项目与迁移文件');
   await db.query(load?'begin':'begin isolation level repeatable read read only');
-  await db.query("set local timezone to 'UTC'");
+  await db.query("set local timezone to 'UTC'; set local datestyle='ISO, MDY'");
   if(!load){
    const key=z.guid().parse(project);
    const projectRow=(await db.query('select name from sources where id=$1 and tenant_id=$2 and archived_at is null',[key,tenant])).rows[0];

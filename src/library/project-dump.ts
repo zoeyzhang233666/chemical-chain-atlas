@@ -5,6 +5,7 @@ import {spawn} from 'node:child_process';
 import {pipeline} from 'node:stream/promises';
 import {Readable,PassThrough} from 'node:stream';
 import path from 'node:path';
+import {promises as fs} from 'node:fs';
 import {config} from '../config/env.js';
 import {core,bundleTables,initialize,type Table,type Counts,type Progress,checksum} from './transfer-tables.js';
 
@@ -20,20 +21,23 @@ export function rows(db:PoolClient,t:Table,id:string){
 export const header=(name:string,columns:string)=>`COPY ${schema}.${name} (${columns}) FROM stdin;`;
 export type Info={format:string;project_id:string;records:Counts;hashes:Record<string,string>};
 export const info=(id:string):Info=>({format:signature,project_id:id,records:{},hashes:{}});
-function binary(name:string,args:string[],signal:AbortSignal,address?:URL){
+function binary(name:string,args:string[],signal:AbortSignal,address?:URL,input?:number,cwd?:string){
  const dir=process.env.SAG_PG_BIN;
  if(!dir)throw Error('请在桌面应用中使用 PostgreSQL 迁移功能。');
  const env:NodeJS.ProcessEnv={...process.env,PGCLIENTENCODING:'UTF8'};
  for(const key in env)if(/^PG(?!CLIENTENCODING)|^DATABASE_URL$|^SAG_DESKTOP_ACCESS_TOKEN$/.test(key))delete env[key];
  env.PGTZ='UTC';
+ // Match the source session and prevent a concurrent scan from choosing
+ // a different starting block for the typed staging table.
+ env.PGOPTIONS='-c timezone=UTC -c DateStyle=ISO,MDY -c synchronize_seqscans=off';
  if(address){
   env.PGHOST=address.searchParams.get('host')||address.hostname;
   env.PGPORT=address.port;
   env.PGUSER=decodeURIComponent(address.username);
   env.PGPASSWORD=decodeURIComponent(address.password)
  }
- const child=spawn(path.join(dir,name+(process.platform==='win32'?'.exe':'')),args,{env,windowsHide:true,stdio:['ignore','pipe','pipe'],signal});
- child.stderr.resume();
+ const child=spawn(path.join(dir,name+(process.platform==='win32'?'.exe':'')),args,{env,cwd,windowsHide:true,stdio:[input??'ignore','pipe','pipe'],signal});
+ child.stderr!.resume();
  const done=new Promise<void>((ok,fail)=>{
   child.once('error',()=>fail(Error('无法启动内置 '+name)));
   child.once('close',code=>code===0?ok():fail(Error(name==='pg_dump'?'写入 PostgreSQL 文件失败，请检查目标磁盘空间。':'无法解读此 DUMP，请使用 App 导出的 PostgreSQL 16 项目文件。')))
@@ -55,7 +59,7 @@ export async function makeDump(db:PoolClient,project:string,file:string,progress
   await admin.query(`create database ${tmp} template template0 encoding 'UTF8'`);
   try{
    await stage.connect();
-   await stage.query('create schema sag_project');
+   await stage.query("set timezone='UTC'; set datestyle='ISO, MDY'; create schema sag_project");
    for(const [i,t] of core.entries()){
     signal.throwIfAborted();
     progress(4+Math.floor(i*80/core.length),'整理'+t.label);
@@ -75,7 +79,7 @@ export async function makeDump(db:PoolClient,project:string,file:string,progress
    await stage.query('create table sag_project.manifest(format text,project_id uuid,records jsonb,hashes jsonb)');
    await stage.query('insert into sag_project.manifest values ($1,$2,$3,$4)',[signature,project,meta.records,meta.hashes]);
    progress(86,'写入 PostgreSQL 自定义格式');
-   const {done}=binary('pg_dump',['-Fc','-Z0','--no-owner','--no-acl','--no-password','-n',schema,'-f',file,tmp],signal,url);
+   const {done}=binary('pg_dump',['-Fc','-Z0','--no-owner','--no-acl','--no-password','-n',schema,'-f',path.basename(file),tmp],signal,url,undefined,path.dirname(file));
    await done;
    return meta.records
   }finally{
@@ -148,22 +152,51 @@ export async function readTables(db:PoolClient,input:Readable,full:boolean,progr
    hashes.set(t.name,hash.digest('hex'))
   }
  }finally{await data.return(undefined)}
- if(!meta||tables.some(t=>!hashes.has(t.name)||meta!.records[t.name]!==counts[t.name]||meta!.hashes[t.name]!==hashes.get(t.name)))
-  throw Error('文件内容或校验值不完整，请重新导出并完整复制。');
+ const kind=full?'项目整包':'DUMP';
+ if(!meta?.records||!meta.hashes)throw Error(kind+' 缺少项目清单，请重新导出并完整复制。');
+ for(const t of tables){
+  if(!hashes.has(t.name))throw Error(kind+' 缺少数据表 · '+t.label);
+  if(meta.records[t.name]!==counts[t.name])throw Error(kind+' 记录数不一致 · '+t.label+' · 实际 '+counts[t.name]+' 条');
+  if(meta.hashes[t.name]===hashes.get(t.name))continue;
+  // A PostgreSQL custom archive contains typed rows. A re-dump can change
+  // physical order or timestamp spelling. Check the same SHA-256 against
+  // deterministic, UTC COPY bytes from the typed temporary table. Never
+  // accept altered content merely because the number of rows matches.
+  if(!full){
+   const key=t.name==='atlas_chunk_vectors'?'chunk,engine,digest':t.fields[0];
+   const canonical=checksum();
+   const stream=db.query(copy.to(`copy (select ${t.columns} from incoming_${t.name} order by ${key}) to stdout`));
+   for await(const part of stream as AsyncIterable<Buffer>){signal.throwIfAborted();canonical.update(part)}
+   const hex=canonical.digest('hex');
+   if(meta.hashes[t.name]===hex){hashes.set(t.name,hex);continue}
+  }
+  throw Error(kind+' 内容校验未通过 · '+t.label+'，请重新导出并完整复制。')
+ }
  if((await db.query('select id from incoming_sources')).rows[0]?.id!==meta.project_id)throw Error('迁移文件的项目编号不匹配。');
  const fingerprint=checksum().update(tables.filter(t=>!['atlas_library_state','atlas_saved_chains','atlas_web_routes'].includes(t.name)).map(t=>hashes.get(t.name)).join('|')).digest('hex');
  return {counts,fingerprint}
 }
 export const footer=(m:Info)=>Buffer.from(`${header(manifest,metaColumns)}\n${signature}\t${m.project_id}\t${JSON.stringify(m.records)}\t${JSON.stringify(m.hashes)}\n\\.\n`);
 export async function readDump(db:PoolClient,file:string,notify:Progress,signal:AbortSignal){
- const {child,done}=binary('pg_restore',['--no-owner','--no-acl','--data-only','--schema='+schema,'--file=-',file],signal);
+ // Open the selected path using Node's native Unicode file API. Restore
+ // from stdin, including on Windows systems with a different code page.
+ const source=await fs.open(file,'r');
+ try{
+  return await restoreFromFd(db,source.fd,notify,signal)
+ }finally{await source.close()}
+}
+async function restoreFromFd(db:PoolClient,fd:number,notify:Progress,signal:AbortSignal){
+ const {child,done}=binary('pg_restore',['--no-owner','--no-acl','--data-only','--schema='+schema,'--file=-'],signal,undefined,fd);
  // Bind immediately so a small archive cannot exit and drain stdout while
  // the temporary tables are still being prepared.
  const input=new PassThrough();
- const piping=pipeline(child.stdout,input,{signal});
+ const piping=pipeline(child.stdout!,input,{signal});
  void piping.catch(()=>{});
  try{
   const data=await readTables(db,input,false,notify,signal);
   await Promise.all([piping,done]);return data
+ }catch(e){
+  if(input.readableEnded&&!signal.aborted)await done;
+  throw e
  }finally{input.destroy();if(child.exitCode===null)child.kill()}
 }

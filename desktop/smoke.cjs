@@ -986,6 +986,7 @@ async function smoke(contents, origin, profile, mode, desktopTask) {
       const out=await desktopTask('transfer',{...data,action:'save'});
       assert.equal(out.counts.atlas_chunk_vectors,0);
       assert.ok(out.counts.events && out.counts.entities && out.counts.source_chunks);
+      console.log('Checking desktop migration',format,fs.statSync(file).size,'bytes');
       const loaded=await desktopTask('transfer',{...data,action:'load'});
       assert.notEqual(loaded.id,project.id);
       assert.ok(loaded.renamed);
