@@ -1,4 +1,5 @@
 import {z} from 'zod';
+import {setTimeout as delay} from 'node:timers/promises';
 import {createHash} from 'node:crypto';
 import {pool} from '../db/pool.js';
 import {tenant} from './anchors.js';
@@ -30,7 +31,7 @@ const active=` from source_chunks c join sources s on s.id=c.source_id
  left join atlas_chunk_vectors v on v.chunk=c.id and v.engine=$3 and v.digest=md5(${textSql})
  where s.tenant_id=$1 and s.id=$2 and s.archived_at is null and d.archived_at is null and btrim(c.content)<>''`;
 
-type Task={id:string;state:'running'|'paused'|'done'|'error';completed:number;target:number;initialReady:number;message:string;controller:AbortController};
+type Task={id:string;includeLegacy:boolean;state:'running'|'paused'|'done'|'error';completed:number;target:number;initialReady:number;message:string;controller:AbortController};
 let job:Task|undefined;
 export const indexing=()=>job?.state==='running';
 export function pauseVectors(){if(indexing())job?.controller.abort()}
@@ -44,11 +45,19 @@ export function setModel(value:unknown){
  return current.model?{base:current.model.base,model:current.model.model,revision:current.model.revision,mcp:current.model.mcp,local:current.model.local}:null
 }
 
-async function generate(c:Model,texts:string[],signal:AbortSignal){
+async function generate(c:Model,texts:string[],signal:AbortSignal,task?:Task,retry=0):Promise<number[][]>{
  const stop=AbortSignal.any([signal,AbortSignal.timeout(75000)]);
  const response=await fetch(c.base+'/embeddings',{method:'POST',redirect:'error',signal:stop,
   headers:{'content-type':'application/json',...(c.key?{Authorization:'Bearer '+c.key}:{})},body:JSON.stringify({model:c.model,input:texts})})
   .catch(()=>{throw Error('无法连接向量服务，请检查服务是否已启动、地址和网络。')});
+ if(task&&response.status===429&&retry<3){
+  await response.body?.cancel();
+  const seconds=Math.max(10*2**retry,Number(response.headers.get('retry-after'))||0);
+  if(seconds>120)throw Error('服务达到配额限制，请稍后继续。');
+  task.message='服务限流，等待 '+seconds+' 秒后重试（'+(retry+1)+'/3）。';
+  await delay(seconds*1000,undefined,{signal});
+  task.message='';return generate(c,texts,signal,task,retry+1)
+ }
  if(!response.ok){await response.body?.cancel();throw Error('向量服务返回 HTTP '+response.status+'，请检查地址、模型名称、配额或密钥。')}
  const data=await response.json().catch(()=>null) as {data?:{index?:number;embedding?:number[]}[]}|null;
  if(!Array.isArray(data?.data)||data.data.length!==texts.length)throw Error('向量服务返回数量不匹配，请确认支持批量 /embeddings。');
@@ -72,10 +81,11 @@ async function compareProbe(c:Model,vector:number[],save:boolean){
    else (probe_embedding <=> $2::vector)<0.0001 end ok from atlas_vector_engines where engine=$1`,[c.engine,value]);
  if(!r.rows[0]?.ok)throw Error(drift)
 }
-async function counts(id:string,c:Model){
+async function counts(id:string,c:Model|null){
  const r=await pool.query(`select count(*)::int total,count(v.chunk)::int ready,count(c.embedding)::int legacy,
-  max(vector_dims(v.embedding)) dims ${active}`,[tenant,id,c.engine]);
- return r.rows[0] as {total:number;ready:number;dims:number|null;legacy:number}
+  count(*) filter(where c.embedding is null and v.chunk is null)::int missing,
+  max(vector_dims(v.embedding)) dims ${active}`,[tenant,id,c?.engine??'']);
+ return r.rows[0] as {total:number;ready:number;dims:number|null;legacy:number;missing:number}
 }
 async function build(c:Model,task:Task){
  const signal=task.controller.signal;
@@ -85,14 +95,14 @@ async function build(c:Model,task:Task){
   while(task.completed<task.target){
    signal.throwIfAborted();
    const {rows}=await pool.query(`select c.id,${textSql} body,md5(${textSql}) digest ${active}
-     and c.id>$4 and v.chunk is null order by c.id limit $5`,[tenant,task.id,c.engine,after,Math.min(256,task.target-task.completed)]);
+     and c.id>$4 and v.chunk is null and ($6::boolean or c.embedding is null) order by c.id limit $5`,[tenant,task.id,c.engine,after,Math.min(256,task.target-task.completed),task.includeLegacy]);
    if(!rows.length)break;
    after=rows.at(-1)!.id;
    for(let i=0;i<rows.length;i+=8){
     signal.throwIfAborted();
     const batch=rows.slice(i,i+8);
     const items=[...new Set<string>(batch.map(r=>r.body))];
-    const [control,...vectors]=await generate(c,[probe,...items],signal);signal.throwIfAborted();
+    const [control,...vectors]=await generate(c,[probe,...items],signal,task);signal.throwIfAborted();
     await compareProbe(c,control,true);signal.throwIfAborted();
     const payload=batch.map(r=>({chunk:r.id,digest:r.digest,vec:JSON.stringify(vectors[items.indexOf(r.body)])}));
     const written=await pool.query(`insert into atlas_chunk_vectors(chunk,engine,digest,embedding)
@@ -104,32 +114,39 @@ async function build(c:Model,task:Task){
     task.completed+=written.rowCount||0
    }
   }
-  task.state='done';task.message='本次已写入 '+task.completed+' 条，可继续补建剩余切片。'
+  task.state='done';task.message='已保存 '+task.completed+' 条新索引。可以在下方试搜原文。'
  }catch(e){
   task.state=signal.aborted?'paused':'error';
   task.message=signal.aborted?'已暂停，已完成的批次已保存。':(e instanceof Error&&!('code' in e)?e.message:'写入向量时出错。')+' 已保留完成批次。'
  }
 }
-const snapshot=()=>job?{id:job.id,state:job.state,completed:job.completed,target:job.target,initialReady:job.initialReady,message:job.message}:null;
+const snapshot=()=>job?{id:job.id,includeLegacy:job.includeLegacy,state:job.state,completed:job.completed,target:job.target,initialReady:job.initialReady,message:job.message}:null;
 let starting=false;
 export async function vectorAction(action:string,data:any){
  if(action==='pause'){pauseVectors();return snapshot()}
  if(action==='progress')return snapshot();
  if(action==='configure')return setModel(data);
- if(action==='test')return {dims:(await generate(model(),['产业链检索测试'],new AbortController().signal))[0].length};
+ if(action==='test'){
+  const c=model();
+  const [control]=await generate(c,[probe],new AbortController().signal);
+  const saved=await pool.query('select 1 from atlas_vector_engines where engine=$1',[c.engine]);
+  if(saved.rowCount)await compareProbe(c,control,false);
+  return {dims:control.length}
+ }
  const id=z.guid().parse(data.project);
- if(action==='status')return {job:snapshot(),counts:current.model?await counts(id,current.model):null};
+ if(action==='status')return {job:snapshot(),counts:await counts(id,current.model)};
  if(action==='search')return semanticSearch(z.string().trim().min(1).max(200).parse(data.query),[id],8,false);
  if(action!=='start')throw Error('操作不可用');
  if(starting||indexing())throw Error('已有后台任务在运行，请先暂停。');
  starting=true;
  try{
   const c=model();
-  const {ready,total}=await counts(id,c);
-  const target=Math.min(total-ready,data.trial===true?32:Infinity,z.number().int().positive().parse(data.cap));
+  const {ready,total,missing}=await counts(id,c);
+  const includeLegacy=data.includeLegacy===true;
+  const target=Math.min(includeLegacy?total-ready:missing,data.trial===true?32:Infinity,z.number().int().positive().parse(data.cap));
   if(!target)throw Error('当前项目没有需要补建的切片。');
   if(c!==current.model)throw Error('模型已变更，请重新开始。');
-  job={id,initialReady:ready,state:'running',completed:0,target,message:'',controller:new AbortController()};
+  job={id,includeLegacy,initialReady:ready,state:'running',completed:0,target,message:'',controller:new AbortController()};
   void build(c,job);
   return snapshot()
  }finally{starting=false}

@@ -40,7 +40,7 @@ function Modal({title,busy,close,children}:{title:string;busy:boolean;close:()=>
   <div className="lib-scroll move-content">{children}</div>
  </dialog>
 }
-export function TransferHost({project,onLoad}:{project:SourceRecord|null;onLoad:(id:string,archived:boolean)=>Promise<void>}){
+export function TransferHost({project,projects,onLoad}:{projects:SourceRecord[];project:SourceRecord|null;onLoad:(id:string,archived:boolean)=>Promise<void>}){
  const [mode,select]=useState<Details>();
  const [query,open]=useState<string>();
  useEffect(()=>{
@@ -49,7 +49,7 @@ export function TransferHost({project,onLoad}:{project:SourceRecord|null;onLoad:
   window.addEventListener('atlas-transfer',transfer);window.addEventListener('atlas-vector',vector);
   return ()=>{window.removeEventListener('atlas-transfer',transfer);window.removeEventListener('atlas-vector',vector)}
  },[]);
- if(query!==undefined&&canIndex)return <VectorDialog project={project} initial={query} close={()=>open(undefined)}/>;
+ if(query!==undefined&&canIndex)return <VectorDialog projects={projects.filter(p=>!p.archivedAt)} project={project} initial={query} close={()=>open(undefined)}/>;
  if(!mode||!canTransfer)return null;
  return <Move project={project} initial={mode} close={()=>select(undefined)} onLoad={onLoad}/>
 }
@@ -129,96 +129,136 @@ function Move({project,onLoad,initial,close}:{project:SourceRecord|null;onLoad:(
 }
 
 type Config={base:string;model:string;revision:string;hasKey?:boolean;mcp:boolean};
-type Job={id:string;state:string;completed:number;target:number;initialReady:number;message:string};
-type Stats={ready:number;total:number;legacy:number;dims?:number};
+type Job={id:string;includeLegacy:boolean;state:string;completed:number;target:number;initialReady:number;message:string};
+type Stats={ready:number;total:number;legacy:number;missing:number;dims?:number};
 type Hit={chunkId:string;title:string;heading:string;excerpt:string;score:number};
 const vectors=(a:string,v?:unknown)=>bridge!.vectors!(a,v);
+const silicon={base:'https://api.siliconflow.cn/v1',model:'BAAI/bge-m3',revision:'v1',mcp:false};
+const local={base:'http://127.0.0.1:11434/v1',model:'bge-m3',revision:'v1',mcp:false};
+const fmt=(n:number)=>n.toLocaleString('zh-CN');
 export function VectorSettings({project}:{project:SourceRecord|null}){
+ const enabled=useIndexEnabled();
  if(!canIndex)return null;
  return <div className="lib-shell vector-settings">
-  <div className="lib-grow"><b>向量模型与语义检索</b><small>可选，用不同说法查找相近原文。导入和迁移都无需开启。</small></div>
-  <button className="lib-btn" onClick={()=>openVectors()}>{project?'配置与索引':'配置模型'}</button>
+  <div className="lib-grow"><b>向量模型与语义检索</b><small>{enabled?'已配置 · 选择项目补建索引，或在知识资产中检索原文':'可选 · 选择服务和项目，先试 32 条，再用自己的话找原文。导入时不启动。'}</small></div>
+  <button className="lib-btn" onClick={()=>openVectors()}>{enabled?'管理项目索引':project?'配置并选择项目':'配置向量模型'}</button>
  </div>
 }
-function VectorDialog({project,initial,close}:{project:SourceRecord|null;initial:string;close:()=>void}){
+function VectorDialog({project,projects,initial,close}:{project:SourceRecord|null;projects:SourceRecord[];initial:string;close:()=>void}){
  const [conf,set]=useState<Config|null>(null);
- const [cfg,edit]=useState<Config>({base:'http://127.0.0.1:11434/v1',model:'bge-m3',revision:'v1',mcp:false});
+ const [cfg,edit]=useState<Config>(silicon);
  const [key,type]=useState(''),[error,say]=useState(''),[message,inform]=useState('');
  const [busy,run]=useState(false),[loading,wait]=useState(true);
  const [stats,show]=useState<Stats>(),[job,update]=useState<Job>();
  const [q,query]=useState(initial),[hits,results]=useState<Hit[]>();
- const id=project?.id;
- const active=job?.state==='running';
+ const [id,pick]=useState(project&&!project.archivedAt?project.id:projects[0]?.id||'');
+ const [include,expand]=useState(false),[options,configure]=useState(false);
+ const [custom,customize]=useState(false);
+ const scope=projects.find(p=>p.id===id);
+ const active=job?.state==='running',here=job?.id===id;
  const dirty=!conf||cfg.base!==conf.base||cfg.model!==conf.model||cfg.revision!==conf.revision||key!==''||cfg.mcp!==conf.mcp;
+ const savedKey=conf?.hasKey&&conf.base===cfg.base;
+ const sf=cfg.base===silicon.base&&cfg.model===silicon.model;
+ const serial=useRef(0);
  async function refresh(){
-  if(!id)return;
-  const r=await vectors('status',{project:id});show(r.counts);update(r.job)
+  const request=++serial.current;
+  const r=id?await vectors('status',{project:id}):{counts:null,job:await vectors('progress')};
+  if(request!==serial.current)return;
+  show(r.counts);update(r.job);
+  if(r.job?.id===id&&r.job.state==='running')expand(r.job.includeLegacy)
  }
- useEffect(()=>{let live=true;
-  vectors('config').then(c=>{if(!live)return;if(c){set(c);edit(c)}return refresh()}).catch(e=>say(errorMessage(e))).finally(()=>wait(false));
+ useEffect(()=>{
+  let live=true;
+  Promise.all([vectors('config'),vectors('progress')]).then(([c,j])=>{
+   if(!live)return;
+   if(c){set(c);edit(c);customize(c.base!==silicon.base&&c.base!==local.base)}
+   configure(!c);update(j);
+   if(!initial&&j?.state==='running'&&projects.some(p=>p.id===j.id))pick(j.id)
+  }).catch(e=>say(errorMessage(e))).finally(()=>{if(live)wait(false)});
   return ()=>{live=false}
- },[id]);
+ },[]);
+ useEffect(()=>{
+  if(loading)return;
+  void refresh().catch(e=>say(errorMessage(e)));
+  return ()=>{serial.current++}
+ },[id,loading,conf]);
  useEffect(()=>{
   if(!active)return;
   let live=true;
   const timer=setInterval(()=>void vectors('progress').then(j=>{if(!live)return;update(j);if(j?.state!=='running')return refresh()}).catch(e=>say(errorMessage(e))),1200);
   return ()=>{live=false;clearInterval(timer)}
  },[active,id]);
+ function preset(c:Config,other=false){
+  edit(c);customize(other);type('');say('');inform('');results(undefined)
+ }
+ const runningHere=active&&here;
+ const ready=runningHere?job.initialReady+job.completed:stats?.ready||0;
+ const pending=stats?Math.max(0,include?stats.total-ready:stats.missing-(runningHere?Math.max(0,ready-stats.ready):0)):0;
  async function act(action:string,trial=false){
+  if(busy||loading)return;
   run(true);say('');inform('');
   try{
    if(action==='save'){
-    const c=await vectors('save',{...cfg,key,keepKey:!key&&conf?.hasKey&&cfg.base===conf.base});
-    set(c);edit(c);type('');window.dispatchEvent(new Event('atlas-index-changed'));results(undefined);inform('配置已保存，尚未发起模型请求。');await refresh()
+    const c=await vectors('save',{...cfg,key,keepKey:!key&&savedKey});
+    set(c);edit(c);type('');window.dispatchEvent(new Event('atlas-index-changed'));show(undefined);results(undefined);configure(false);inform('已保存。选择项目后点“先试 32 条”开始，或先测试连接。')
    }else if(action==='disable'){
-    await vectors('disable');window.dispatchEvent(new Event('atlas-index-changed'));set(null);type('');show(undefined);update(undefined);results(undefined);inform('已关闭并移除本机模型配置，已建索引保留。')
+    await vectors('disable');window.dispatchEvent(new Event('atlas-index-changed'));set(null);type('');show(undefined);update(undefined);results(undefined);inform('已关闭并清除连接配置，已有索引保留。')
    }else if(action==='test'){
-    const r=await vectors('test');inform('连接正常，模型返回 '+r.dims+' 维向量。')
+    const r=await vectors('test');inform('连接正常 · '+r.dims+' 维。仅发送了固定校验句。')
    }else if(action==='start'){
-    const n=Math.min(trial?32:Infinity,(stats?.total||0)-(stats?.ready||0));
-    if(!window.confirm('本次最多向 '+conf!.base+' 发送当前项目 '+n.toLocaleString()+' 条切片的标题与正文（每条最多 3000 字符），每批附带一句固定的版本校验文字。外部服务可能收费。确认启动？'))return;
-    update(await vectors('start',{project:id,trial,cap:n}))
+    if(!scope||!pending||dirty||active)return;
+    const n=Math.min(trial?32:Infinity,pending);
+    if(!window.confirm('为「'+scope.name+'」'+(trial?'试建':'建立')+'独立索引？\n\n'+conf!.model+' · '+conf!.revision+'\n'+conf!.base+'\n\n最多发送 '+fmt(n)+' 条切片的标题和正文（每条前 3000 字符）与固定校验句。'+(include?'包括已有旧向量的切片。':'跳过已有旧向量的切片。')+'原有向量不会被改写。请确认允许发送，费用以服务方为准。'))return;
+    update(await vectors('start',{project:id,trial,cap:n,includeLegacy:include}))
    }else if(action==='pause'){await vectors('pause');await refresh()}
-   else results(await vectors('search',{project:id,query:q.trim()}))
+   else if(q.trim()&&!dirty&&ready&&scope){results(undefined);results(await vectors('search',{project:id,query:q.trim()}))}
   }catch(e){say(errorMessage(e))}finally{run(false)}
  }
- const runningHere=active&&job.id===id;
- const ready=runningHere?job.initialReady+job.completed:stats?.ready||0;
+ const blocked=busy||loading||active;
  return <Modal title="向量模型与语义检索" busy={busy} close={close}>
-  <small>仅查找相近的原文，不生成回答。原库向量保留，已保存的索引只新增、不覆盖。</small>
-  <details className="vector-form" open={!conf||!initial}>
-   <summary>OpenAI 兼容向量服务 · {conf?'已配置':'未启用'}</summary>
-   <fieldset disabled={busy||loading||active}>
-    <label>服务地址<input value={cfg.base} onChange={e=>{type('');edit({...cfg,base:e.target.value})}} placeholder="http://127.0.0.1:11434/v1"/></label>
-    <div className="vector-pair"><label>嵌入模型<input value={cfg.model} onChange={e=>edit({...cfg,model:e.target.value})}/></label>
-    <label>API 密钥<input type="password" autoComplete="off" value={key} onChange={e=>type(e.target.value)} placeholder={conf?.hasKey&&conf.base===cfg.base?'已保存，留空不变':'本机免密服务可留空'}/></label></div>
+  <div className="vec-head"><b><i>1</i>向量服务</b><span className="lib-grow"/>{conf&&!options&&<button className="lib-btn" disabled={blocked} onClick={()=>act('test')}>测试连接</button>}
+   {conf&&<button className="lib-btn" disabled={blocked} onClick={()=>{if(options)preset(conf,conf.base!==silicon.base&&conf.base!==local.base);configure(!options)}}>{options?'取消修改':'更改设置'}</button>}</div>
+  {options?<fieldset className="vector-form" disabled={blocked}>
+   <div className="vec-presets">
+    <button aria-pressed={sf&&!custom} onClick={()=>preset(silicon)}>硅基流动</button>
+    <button aria-pressed={!custom&&cfg.base===local.base} onClick={()=>preset(local)}>本地模型</button>
+    <button aria-pressed={custom||(!sf&&cfg.base!==local.base)} onClick={()=>preset({...cfg,base:'',model:'',mcp:false},true)}>兼容 API</button>
+   </div>
+   {sf&&!custom?<small>BAAI/bge-m3 · 非 Pro 版，不自动切换付费模型。可用额度和限流以硅基流动账号为准。</small>:<div className="vector-pair">
+    <label>服务地址<input value={cfg.base} onChange={e=>{type('');edit({...cfg,base:e.target.value})}} placeholder="https://…/v1"/></label>
+    <label>嵌入模型<input value={cfg.model} onChange={e=>edit({...cfg,model:e.target.value})}/></label></div>}
+   <label>API 密钥<input type="password" autoComplete="off" value={key} onChange={e=>type(e.target.value)} placeholder={savedKey?'已保存，留空不变':sf?'填入硅基流动密钥，仅保存在本机':'本机免密服务可留空'}/></label>
+   <details><summary>高级设置 · {cfg.revision} · MCP {cfg.mcp?'已允许':'默认关闭'}</summary>
     <label>索引版本<input maxLength={64} value={cfg.revision} onChange={e=>edit({...cfg,revision:e.target.value})}/></label>
-    <small>服务、模型或版本改变时单独建索引。改回原设置可继续使用旧索引。换模型权重时请改版本名。</small>
-    <label className="lib-row"><input type="checkbox" checked={cfg.mcp} onChange={e=>edit({...cfg,mcp:e.target.checked})}/>允许 MCP 在明确请求语义检索时发送查询词</label>
-   </fieldset>
-   <small>本机服务需自行启动并备好模型。远程地址须使用 HTTPS。连接测试只发送测试短句，模型调用可能收费。</small>
-   <footer>
-    {conf&&<button disabled={busy||active} className="lib-btn" onClick={()=>act('disable')}>关闭并清除配置</button>}
-    <button className="lib-btn" disabled={dirty||busy||active} onClick={()=>act('test')}>测试连接</button>
-    <button className="lib-btn hot" disabled={busy||!dirty||loading||active} onClick={()=>act('save')}>保存配置</button>
-   </footer>
-  </details>
-  <div className="move-lead"><FolderOpen size={16}/><strong>{project?.name||'请选择项目'}</strong><span className="lib-grow"/>
-   {stats&&<small>已索引 {Math.min(ready,stats.total).toLocaleString()} / {stats.total.toLocaleString()} 条{stats.dims?' · '+stats.dims+' 维':''}</small>}
-  </div>
-  {stats&&<><progress max={Math.max(stats.total,1)} value={Math.min(ready,stats.total)} aria-label="切片向量化进度"/>
-   <small>只补建当前模型缺失或已变更的 SAG 切片。关闭窗口可继续运行，退出 App 后需手动继续。原库含向量的切片有 {stats.legacy.toLocaleString()} 条，单独保留。</small>
-   {active?<footer><span className="lib-grow">{runningHere?'本次已处理 '+job.completed+' / '+job.target+' 条':'另一项目正在后台补建'}</span><button className="lib-btn" disabled={busy} onClick={()=>act('pause')}>暂停任务</button></footer>:
-   <footer><button className="lib-btn" disabled={busy||dirty||stats.ready>=stats.total} onClick={()=>act('start',true)}>先试 32 条</button>
-    <button className="lib-btn hot" disabled={busy||dirty||stats.ready>=stats.total} onClick={()=>act('start')}>后台补建剩余切片</button></footer>}
-  </>}
-  {job?.id===id&&job?.message&&<small className={job.state==='error'?'move-error':''}>{job.message}</small>}
+    <small>服务、模型或版本改变时单独建索引。换权重时请改版本名，切回原设置可复用旧索引。</small>
+    <label className="lib-row"><input type="checkbox" checked={cfg.mcp} onChange={e=>edit({...cfg,mcp:e.target.checked})}/>允许 MCP 明确请求时发送查询词和校验句</label>
+   </details>
+   <footer>{conf&&<button className="lib-btn" onClick={()=>act('disable')}>关闭并清除配置</button>}
+    <button className="lib-btn hot" disabled={!dirty||!cfg.model.trim()||!cfg.base.trim()||(sf&&!key.trim()&&!savedKey)} onClick={()=>act('save')}>保存配置</button></footer>
+  </fieldset>:<small>{conf?conf.model+' · '+conf.revision+' · '+conf.base:'正在读取本机配置…'}</small>}
   {message&&<small role="status">{message}</small>}
+  <div className="vec-head"><b><i>2</i>选择项目</b>
+   <select aria-label="向量化项目" disabled={blocked||!projects.length} value={id} onChange={e=>{show(undefined);pick(e.target.value);expand(false);results(undefined);say('');inform('')}}>
+    {!projects.length&&<option value="">请先导入项目</option>}{projects.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}
+   </select>
+  </div>
+  {stats&&scope?<div className="vec-scope">
+   <div className="vec-count"><span>有效切片<b>{fmt(stats.total)}</b></span><span>旧向量已保留<b>{fmt(stats.legacy)}</b></span><span>本版本已索引<b>{fmt(ready)}</b></span></div>
+   <label><input type="checkbox" checked={include} disabled={blocked} onChange={e=>expand(e.target.checked)}/>也为已有旧向量的切片另建索引</label>
+   <small>只新增，不覆盖。语义检索仅使用当前版本。{conf?'关闭窗口后任务继续，退出应用后可手动续建。':'保存配置后可试建，导入数据不会自动启动。'}</small>
+   {active?<><progress max={job.target} value={job.completed} aria-label="切片向量化进度"/><footer><span className="lib-grow">{here?'本次 '+fmt(job.completed)+' / '+fmt(job.target):'正在处理其他项目'}</span><button className="lib-btn" disabled={busy} onClick={()=>act('pause')}>暂停任务</button></footer></>:
+    <footer><span className="lib-grow">待处理 {fmt(pending)} 条</span>
+     <button className="lib-btn" disabled={blocked||dirty||!pending} onClick={()=>act('start',true)}>先试 32 条</button>
+     <button className="lib-btn hot" disabled={blocked||dirty||!pending} onClick={()=>act('start')}>{ready?'继续补建':'后台建立索引'}</button></footer>}
+  </div>:<small>{scope?'正在核对这个项目的切片，未调用模型。':'只支持未归档的项目。'}</small>}
+  {here&&job?.message&&<small className={job.state==='error'?'move-error':''}>{job.message}</small>}
   {error&&<p role="alert" className="move-error">{error}</p>}
+  <div className="vec-head"><b><i>3</i>查找相近原文</b><small>也可从“知识资产”进入</small></div>
   <form className="lib-row" onSubmit={e=>{e.preventDefault();void act('search')}}>
-   <input className="lib-grow" maxLength={200} value={q} onChange={e=>query(e.target.value)} placeholder="输入问题，手动检索当前项目已建索引的切片"/>
-   <button className="lib-btn" disabled={busy||dirty||!id||!q.trim()||!ready}><Search size={15}/>语义检索</button>
+   <input className="lib-grow" maxLength={200} aria-label="语义检索词" value={q} onChange={e=>{query(e.target.value);results(undefined)}} placeholder="例如，哪些因素影响钛白粉的供给？"/>
+   <button className="lib-btn" disabled={busy||dirty||!scope||!q.trim()||!ready}><Search size={15}/>语义检索</button>
   </form>
+  <small>仅发送查询词和校验句给所选服务。点结果可溯源，不生成回答。</small>
   {hits?.map(hit=><button key={hit.chunkId} className="vector-hit" onClick={()=>{close();window.dispatchEvent(new CustomEvent('atlas-library',{detail:{view:'trace',trace:{chunkId:hit.chunkId,label:hit.title}}}))}}>
    <b>{hit.title}　{hit.heading}</b><small>{hit.excerpt}</small></button>)}
   {hits?.length===0&&<small>暂未找到可用切片。</small>}

@@ -26,6 +26,8 @@ describe('project transfer',()=>{
   expect(()=>configOf({...provider,base:'https://example.org/?key=invalid'})).toThrow();
  });
  it('never contacts a provider before manual action and never exposes saved credentials',async()=>{
+  const db=await import('../src/db/pool.js');
+  const probe=vi.spyOn(db.pool,'query').mockResolvedValue({rowCount:0} as never);
   const fetch=vi.fn(async()=>Response.json({data:[{index:0,embedding:[1,0.1,0.2]}]}));
   vi.stubGlobal('fetch',fetch);
   await expect(vectorAction('test',{})).rejects.toThrow('配置');
@@ -33,9 +35,9 @@ describe('project transfer',()=>{
   expect(await vectorAction('progress',{})).toBeNull();
   expect(fetch).not.toHaveBeenCalled();
   expect(await vectorAction('test',{})).toEqual({dims:3});
-  expect(fetch).toHaveBeenCalledTimes(1);
+  probe.mockRestore();expect(fetch).toHaveBeenCalledTimes(1);
   expect(fetch).toHaveBeenCalledWith(provider.base+'/embeddings',expect.objectContaining({
-   body:JSON.stringify({model:provider.model,input:['产业链检索测试']}),redirect:'error'
+   body:JSON.stringify({model:provider.model,input:['同一原料经不同工艺可得到多种产品。']}),redirect:'error'
   }));
  });
  it('rejects malformed or all-zero embeddings',async()=>{

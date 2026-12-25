@@ -1292,7 +1292,7 @@ function AppShell() {
       }
     >
       <LibraryHost />
-      <TransferHost project={selectedProject} onLoad={async(id,archived)=>{
+      <TransferHost projects={projects} project={selectedProject} onLoad={async(id,archived)=>{
         await loadProjects();
         if(archived)return;
         if(selectedProjectId===id)await loadProjectWorkspace(id);
